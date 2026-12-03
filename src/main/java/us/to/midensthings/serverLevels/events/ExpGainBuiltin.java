@@ -47,6 +47,10 @@ public class ExpGainBuiltin implements Listener {
         }
 
         Player p = event.getEntity().getKiller();
+        // NPCs don't get exp
+        if (EntityUtil.isNPC(p)) {
+            return;
+        }
 
         // Player was killed
         // Normally a separate event, but EntityDeathEvent and PlayerDeathEvent both fire when a player dies, so this is required

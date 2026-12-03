@@ -16,7 +16,16 @@ public final class EntityUtil {
      * Armor stands and other non-mob entities can't, so players can't farm exp from them.
      */
     public static boolean canGiveExp(Entity entity) {
-        return entity instanceof Mob || entity instanceof Player || entity instanceof Mannequin;
+        // NPCs (Citizens, like the Ruins' Daofei) are Players, but aren't real players. Each one has a new UUID, so the
+        // per-victim repeat limit wouldn't work on them either
+        return !isNPC(entity) && (entity instanceof Mob || entity instanceof Player || entity instanceof Mannequin);
+    }
+
+    /***
+     * Whether the entity is an NPC, like a Citizens NPC. NPCs can be Players, but have no level data and never join.
+     */
+    public static boolean isNPC(Entity entity) {
+        return entity != null && entity.hasMetadata("NPC");
     }
 
     /***

@@ -15,6 +15,8 @@ import org.bukkit.event.Listener;
 import us.to.midensthings.serverLevels.ServerLevels;
 
 import java.lang.reflect.Field;
+import us.to.midensthings.serverLevels.util.EntityUtil;
+
 import java.util.*;
 import java.util.function.BiConsumer;
 
@@ -196,7 +198,8 @@ public class PKAbilityUseTracker implements Listener {
             return;
         }
         Player player = event.getPlayer().getPlayer();
-        if (player == null) {
+        // NPC benders don't get exp, so their uses aren't tracked
+        if (player == null || EntityUtil.isNPC(player)) {
             return;
         }
         String cooldownName = event.getAbility();
@@ -299,7 +302,8 @@ public class PKAbilityUseTracker implements Listener {
             return;
         }
         Player player = ability.getPlayer();
-        if (player == null) {
+        // NPC benders don't get exp, so their uses aren't tracked
+        if (player == null || EntityUtil.isNPC(player)) {
             return;
         }
         // Its cooldown was already counted in its constructor, this tick

@@ -44,6 +44,10 @@ public class ProjectKorraCompatEvents implements Listener {
             return;
         }
         Player attacker = event.getAttacker();
+        // NPC benders don't get exp
+        if (attacker == null || EntityUtil.isNPC(attacker)) {
+            return;
+        }
         String abilityName = event.getAbility().getName();
 
         if (event.getEntity() instanceof Player victim) {
@@ -83,6 +87,10 @@ public class ProjectKorraCompatEvents implements Listener {
         }
 
         Player source = event.getSource();
+        // NPC benders don't get exp
+        if (source == null || EntityUtil.isNPC(source)) {
+            return;
+        }
         String abilityName = event.getAbility().getName();
         // Repeats are counted per ability, so spamming one ability on a target gives less exp
         ExpRateLimiter.Gain gain = plugin.getExpRateLimiter().recordGain(source, ExpRateLimiter.Source.BENDING_DAMAGE, abilityName);
