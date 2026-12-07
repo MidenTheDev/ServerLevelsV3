@@ -3,7 +3,8 @@ package us.to.midensthings.serverLevels.data;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
 import org.bukkit.configuration.file.YamlConfiguration;
-import org.bukkit.scheduler.BukkitTask;
+import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
+import us.to.midensthings.serverLevels.util.Tasks;
 import us.to.midensthings.serverLevels.ServerLevels;
 import us.to.midensthings.serverLevels.util.MessageFormatter;
 import us.to.midensthings.serverLevels.systems.LevelSystem;
@@ -67,7 +68,7 @@ public class BoosterManager {
 
     // Booster queues by level system name. Every access is synchronized on this manager
     private final Map<String, Deque<QueuedBooster>> boosters = new HashMap<>();
-    private BukkitTask tickTask;
+    private ScheduledTask tickTask;
 
     // Orders async writes of boosters.yml, so an older save can't finish after a newer one
     private final Object saveLock = new Object();
@@ -75,12 +76,12 @@ public class BoosterManager {
     private long lastWrittenSave = 0;
 
     /***
-     * Loads saved boosters and starts counting down. Must be called on the main thread.
+     * Loads saved boosters and starts counting down. Ticks on the global region thread (the main thread on Paper).
      */
     public void start() {
         load();
         long[] ticksSinceSave = {0};
-        tickTask = Bukkit.getScheduler().runTaskTimer(plugin, () -> {
+        tickTask = Tasks.globalTimer(() -> {
             advanceAll();
             ticksSinceSave[0] += TICK_INTERVAL;
             if (ticksSinceSave[0] >= SAVE_INTERVAL) {
@@ -298,11 +299,7 @@ public class BoosterManager {
                 .replace("%system%", system)
                 .replace("%duration%", DurationParser.format(duration)));
 
-        if (Bukkit.isPrimaryThread()) {
-            Bukkit.broadcast(message);
-        } else if (plugin.isEnabled()) {
-            Bukkit.getScheduler().runTask(plugin, () -> Bukkit.broadcast(message));
-        }
+        Tasks.runGlobal(() -> Bukkit.broadcast(message));
     }
 
     // e.g. 2 instead of 2.0
@@ -339,7 +336,7 @@ public class BoosterManager {
 
     /***
      * Saves every booster's remaining time to boosters.yml
-     * @param async whether to write the file off the main thread
+     * @param async whether to write the file in the background
      */
     private void save(boolean async) {
         String yaml;
@@ -389,8 +386,9 @@ public class BoosterManager {
         };
 
         // Async tasks can't be scheduled while the plugin is shutting down
-        if (async && plugin.isEnabled()) {
-            Bukkit.getScheduler().runTaskAsynchronously(plugin, write);
+        if (async) {
+            // Writes right away if the plugin is shutting down
+            Tasks.runAsync(write);
         } else {
             write.run();
         }

@@ -14,6 +14,7 @@ import org.jetbrains.annotations.ApiStatus;
 import us.to.midensthings.serverLevels.ServerLevels;
 import us.to.midensthings.serverLevels.util.MessageFormatter;
 import us.to.midensthings.serverLevels.compat.LuckPermsCompat;
+import us.to.midensthings.serverLevels.util.Tasks;
 import us.to.midensthings.serverLevels.data.PlayerCache;
 import us.to.midensthings.serverLevels.data.SystemConfigs;
 
@@ -26,47 +27,47 @@ import java.util.regex.Pattern;
 
 public class LevelSystem {
     private final ServerLevels plugin = ServerLevels.getPlugin(ServerLevels.class);
-    private String systemName;
+    private volatile String systemName;
 
     // Whether or not this system sends the player a message when they level up
     // Whether or not this system uses the milestone system to reward levelups
-    private boolean useMilestones;
+    private volatile boolean useMilestones;
 
     // The message to be sent to the player on level up
-    private String lvlUpMsg;
+    private volatile String lvlUpMsg;
 
     // Max level of this system
-    private int maxLevel;
+    private volatile int maxLevel;
     // Multiplier on exp gains for this system
     // Multiplies all exp gained in this system, along with the player's own multiplier and boosters
-    private double expMultiplier = 1;
+    private volatile double expMultiplier = 1;
     // Players in creative or spectator mode don't gain exp in this system
-    private boolean ignoreCreative;
+    private volatile boolean ignoreCreative;
     // Worlds where nobody gains exp in this system, lower case
-    private Set<String> disabledWorlds = new HashSet<>();
+    private volatile Set<String> disabledWorlds = new HashSet<>();
 
     // EXP required to go from level 0 to level 1;
-    private double baseExpRequirement;
+    private volatile double baseExpRequirement;
     // Multiplier for increasing exp requirements per level
-    private double expRequirementMultiplier;
+    private volatile double expRequirementMultiplier;
     // ScalarType for how the multiplier is applied to the exp requirements
-    private ScalarType scalarType;
+    private volatile ScalarType scalarType;
     // The most exp a single level can cost, 0 for no limit
-    private double maxExpRequirement;
+    private volatile double maxExpRequirement;
 
     // Exp gain on event
-    private double expOnChat;
-    private double expOnMobKill;
-    private double expOnPlayerKill;
-    private double expOnBlockBreak;
-    private double expOnBlockPlace;
+    private volatile double expOnChat;
+    private volatile double expOnMobKill;
+    private volatile double expOnPlayerKill;
+    private volatile double expOnBlockBreak;
+    private volatile double expOnBlockPlace;
 
-    private boolean autoAddPlayers;
-    private String expGainMsg;
+    private volatile boolean autoAddPlayers;
+    private volatile String expGainMsg;
 
     // This system's booster broadcast messages. null uses the ones in config.yml, empty turns them off
-    private String boosterStartMsg;
-    private String boosterEndMsg;
+    private volatile String boosterStartMsg;
+    private volatile String boosterEndMsg;
 
     // Used when the deprecated setLevelUpMsg(true) / setShowExpGain(true) turn a message on that had none
     public static final String DEFAULT_LEVELUP_MSG = "<green>You leveled up! New level: %level%</green>";
@@ -77,24 +78,24 @@ public class LevelSystem {
     public static final String DEFAULT_BOOSTER_END_MSG = "<gold>The <yellow>%multiplier%x</yellow> exp booster for <yellow>%system%</yellow> has ended.</gold>";
 
     // Levels with a milestone, and the intervals of repeating milestones (every-N keys)
-    private List<Integer> milestones;
-    private List<Integer> repeatingMilestones = new ArrayList<>();
+    private volatile List<Integer> milestones;
+    private volatile List<Integer> repeatingMilestones = new ArrayList<>();
 
-    private PlayerCache playerCache;
+    private volatile PlayerCache playerCache;
 
     // Per mob/block exp overrides from the mobs and blocks sections, parsed once at load
-    private Map<EntityType, Double> mobKillExp;
+    private volatile Map<EntityType, Double> mobKillExp;
     // Exp for mobs from mob spawners, from the spawner part of the mobs section
-    private Map<EntityType, Double> spawnerMobKillExp;
+    private volatile Map<EntityType, Double> spawnerMobKillExp;
     // Multiplies exp from mobs that came from a mob spawner, for mobs without their own spawner exp in the mobs section
-    private double spawnerMobMultiplier = 1;
-    private Map<Material, Double> blockBreakExp;
-    private Map<Material, Double> blockBreakSilkExp;
-    private Map<Material, Double> blockPlaceExp;
+    private volatile double spawnerMobMultiplier = 1;
+    private volatile Map<Material, Double> blockBreakExp;
+    private volatile Map<Material, Double> blockBreakSilkExp;
+    private volatile Map<Material, Double> blockPlaceExp;
     // Exp for ItemsAdder and CraftEngine blocks, by id like "itemsadder:namespace:id"
-    private Map<String, Double> customBlockBreakExp;
-    private Map<String, Double> customBlockBreakSilkExp;
-    private Map<String, Double> customBlockPlaceExp;
+    private volatile Map<String, Double> customBlockBreakExp;
+    private volatile Map<String, Double> customBlockBreakSilkExp;
+    private volatile Map<String, Double> customBlockPlaceExp;
 
     // getExpRequirement for each level from 0 to max level, rebuilt whenever the requirement settings change
     private volatile double[] expRequirementTable;
@@ -299,7 +300,7 @@ public class LevelSystem {
     /***
      * Writes this system's settings to systems/[name].yml. The file is written in the background, errors are logged.
      */
-    public void saveToConfig() {
+    public synchronized void saveToConfig() {
         // Written to the system's own file in systems/, keeping its other sections (mobs, blocks, milestones, ...)
         YamlConfiguration file = plugin.getSystemFile(systemName);
         file.set("levelup-message",lvlUpMsg);
@@ -358,7 +359,8 @@ public class LevelSystem {
 
     // Precomputes getExpRequirement for every level up to max level, so level checks don't loop on every exp gain.
     // Uses the same steps as calculateExpRequirement, so the values are identical
-    private void rebuildExpRequirementTable() {
+    // Synchronized so two edits from different threads (e.g. /ls set by admins in different Folia regions) can't interleave
+    private synchronized void rebuildExpRequirementTable() {
         int size = Math.clamp((long) maxLevel + 1, 1, MAX_PRECOMPUTED_LEVELS);
         double[] table = new double[size];
         table[0] = capLevelCost(baseExpRequirement);
@@ -461,7 +463,8 @@ public class LevelSystem {
             if (runAsPlayer) {
                 p.performCommand(filled.startsWith("/") ? filled.substring(1) : filled);
             } else {
-                Bukkit.dispatchCommand(Bukkit.getConsoleSender(), filled);
+                // Console commands must run on the global thread on Folia (the main thread on Paper)
+                Tasks.runGlobal(() -> Bukkit.dispatchCommand(Bukkit.getConsoleSender(), filled));
             }
         }
 
@@ -655,8 +658,10 @@ public class LevelSystem {
     }
 
     public void setDisabledWorlds(Collection<String> worlds) {
-        disabledWorlds = new HashSet<>();
-        worlds.forEach(world -> disabledWorlds.add(world.toLowerCase(Locale.ROOT)));
+        // Filled before it's swapped in, so other threads never see a half filled set
+        Set<String> newWorlds = new HashSet<>();
+        worlds.forEach(world -> newWorlds.add(world.toLowerCase(Locale.ROOT)));
+        disabledWorlds = newWorlds;
     }
 
     /***

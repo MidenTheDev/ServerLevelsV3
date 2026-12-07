@@ -7,7 +7,7 @@ import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.plugin.PluginManager;
 import org.bukkit.plugin.java.JavaPlugin;
-import org.bukkit.scheduler.BukkitTask;
+import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
 import us.to.midensthings.serverLevels.commands.LSCommands;
 import us.to.midensthings.serverLevels.commands.SLCommands;
 import us.to.midensthings.serverLevels.compat.CraftEngineCompat;
@@ -31,6 +31,7 @@ import us.to.midensthings.serverLevels.events.PlayerLeave;
 import us.to.midensthings.serverLevels.util.ConfigUpdater;
 import us.to.midensthings.serverLevels.util.DurationParser;
 import us.to.midensthings.serverLevels.util.Messages;
+import us.to.midensthings.serverLevels.util.Tasks;
 import us.to.midensthings.serverLevels.util.UpdateTracker;
 
 import java.io.File;
@@ -40,14 +41,14 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.Executor;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Logger;
 
 public final class ServerLevels extends JavaPlugin {
     // Used when autosave-interval is missing or invalid
     private static final String DEFAULT_AUTOSAVE_INTERVAL = "5m";
-    private BukkitTask autosaveTask;
+    private ScheduledTask autosaveTask;
     private volatile boolean debugMode = false;
     private final AtomicBoolean reloading = new AtomicBoolean(false);
 
@@ -55,13 +56,14 @@ public final class ServerLevels extends JavaPlugin {
     // volatile since it's replaced on reload and read from other threads
     private volatile LevelSystemRegistry levelSystemRegistry;
 
-    // Each level system's file in systems/, by system name
-    private volatile Map<String, YamlConfiguration> systemFiles = new HashMap<>();
-    // Combined views of every system file, keyed by system name, see SystemConfigs
-    private YamlConfiguration levelSystemsConf;
-    private YamlConfiguration milestonesConf;
-    private YamlConfiguration mobsConf;
-    private YamlConfiguration blocksConf;
+    // Each level system's file in systems/, by system name. Concurrent since commands can run on several threads on Folia
+    private volatile Map<String, YamlConfiguration> systemFiles = new ConcurrentHashMap<>();
+    // Combined views of every system file, keyed by system name, see SystemConfigs.
+    // volatile since they're replaced on reload and read from every region thread on Folia
+    private volatile YamlConfiguration levelSystemsConf;
+    private volatile YamlConfiguration milestonesConf;
+    private volatile YamlConfiguration mobsConf;
+    private volatile YamlConfiguration blocksConf;
     private volatile Map<String, YamlConfiguration> compatConfs = new HashMap<>();
 
     private DatabaseManager databaseManager;
@@ -81,7 +83,7 @@ public final class ServerLevels extends JavaPlugin {
     public void onEnable() {
         // Plugin startup logic
         pm = Bukkit.getPluginManager();
-        logger.info("ServerLevels is starting up");
+        logger.info("ServerLevels is starting up" + (Tasks.isFolia() ? " on Folia" : ""));
 
         getConfig().options().copyDefaults();
         saveDefaultConfig();
@@ -118,6 +120,8 @@ public final class ServerLevels extends JavaPlugin {
     @Override
     public void onDisable() {
         // Plugin shutdown logic
+        // Stops the autosave and booster timers. Booster time is saved below
+        Tasks.cancelAll();
         // Unregister so a plugin manager reload doesn't leave the old expansion registered
         if (this.papiExpansion != null) {
             this.papiExpansion.unregister();
@@ -144,7 +148,7 @@ public final class ServerLevels extends JavaPlugin {
     }
 
     private void applyConfigFiles(SystemConfigs.Loaded loaded) {
-        systemFiles = new HashMap<>(loaded.files());
+        systemFiles = new ConcurrentHashMap<>(loaded.files());
         levelSystemsConf = loaded.levelSystems();
         milestonesConf = loaded.section(SystemConfigs.MILESTONES);
         mobsConf = loaded.section(SystemConfigs.MOBS);
@@ -157,8 +161,8 @@ public final class ServerLevels extends JavaPlugin {
 
     /***
      * Reloads every config file, the database connection, and the level systems, without blocking the main thread.
-     * Files are read and the database is set up in the background, then the new settings are swapped in on the main thread.
-     * Must be called on the main thread.
+     * Files are read and the database is set up in the background, then the new settings are swapped in on the global region
+     * thread (the main thread on Paper). Can be called from any server thread.
      * @return a future that completes once the reload is done, or fails if a reload is already running
      */
     public CompletableFuture<Void> reloadAsync() {
@@ -171,11 +175,8 @@ public final class ServerLevels extends JavaPlugin {
         ConfigUpdater.update(this);
         FileConfiguration config = getConfig();
 
-        Executor async = task -> Bukkit.getScheduler().runTaskAsynchronously(this, task);
-        Executor mainThread = task -> Bukkit.getScheduler().runTask(this, task);
-
         return CompletableFuture
-                .supplyAsync(() -> SystemConfigs.load(this), async)
+                .supplyAsync(() -> SystemConfigs.load(this), Tasks.ASYNC)
                 // Creates tables for any new systems before they're registered below
                 .thenCompose(files -> databaseManager.setupDatabaseAsync(config, files.levelSystems()).thenApply(ignored -> files))
                 .thenAcceptAsync(files -> {
@@ -186,7 +187,7 @@ public final class ServerLevels extends JavaPlugin {
                     expRateLimiter.load(getConfig(), levelSystemsConf);
                     loadDebugMode();
                     Messages.load(this);
-                }, mainThread)
+                }, Tasks.GLOBAL)
                 .whenComplete((ignored, error) -> reloading.set(false));
     }
 
@@ -225,8 +226,9 @@ public final class ServerLevels extends JavaPlugin {
         levelSystemRegistry = newRegistry;
 
         // Load online players into any systems they aren't cached in yet. This covers players already online when
-        // the plugin enables, systems added by a reload, and systems that now auto add players
-        Bukkit.getOnlinePlayers().forEach(PlayerLoader::loadOnlinePlayer);
+        // the plugin enables, systems added by a reload, and systems that now auto add players.
+        // Each player is loaded on their own thread, since their data container belongs to it on Folia
+        Bukkit.getOnlinePlayers().forEach(PlayerLoader::loadOnlinePlayerSafely);
     }
 
     /***
@@ -272,10 +274,9 @@ public final class ServerLevels extends JavaPlugin {
             interval = DurationParser.parse(DEFAULT_AUTOSAVE_INTERVAL);
         }
 
-        // 20 ticks per second
-        long intervalTicks = interval.toSeconds() * 20;
-        // Runs on the main thread so player data isn't read while it's being changed. The saves themselves happen on the database thread
-        autosaveTask = Bukkit.getScheduler().runTaskTimer(this, this::autosave, intervalTicks, intervalTicks);
+        // Runs in the background, LeveledPlayer takes a consistent copy of its data under its own lock.
+        // The saves themselves happen on the database thread
+        autosaveTask = Tasks.asyncTimer(this::autosave, interval, interval);
         logger.info("Autosaving player data every " + configuredInterval);
     }
 

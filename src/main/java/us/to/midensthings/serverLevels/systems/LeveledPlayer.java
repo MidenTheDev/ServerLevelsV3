@@ -11,14 +11,22 @@ import us.to.midensthings.serverLevels.customevents.ExpGainEvent;
 import us.to.midensthings.serverLevels.customevents.LevelDownEvent;
 import us.to.midensthings.serverLevels.customevents.LevelUpEvent;
 import us.to.midensthings.serverLevels.util.NamespacedKeys;
+import us.to.midensthings.serverLevels.util.Tasks;
 
 import java.math.RoundingMode;
 import java.text.DecimalFormat;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
 /***
- Represents the data of a player from a specified level system
+ Represents the data of a player from a specified level system.
+ <p>
+ Thread safe: on Folia a player's data can be changed from several threads at once (their own region, the global thread for
+ console commands, another admin's region). Exp, level, multiplier and paused are guarded by this object's lock. Level up and
+ level down events, ExpGainEvent, messages and milestones run on the thread that owns the player (the main thread on Paper),
+ after the lock is released, right away if the change was made on that thread.
  */
 public class LeveledPlayer {
     private static final ServerLevels plugin = ServerLevels.getPlugin(ServerLevels.class);
@@ -31,14 +39,14 @@ public class LeveledPlayer {
     });
 
     // The level system the player data belongs to
-    String system;
+    final String system;
     // the player's UUID
-    UUID uuid;
-    // player's current exp
+    final UUID uuid;
+    // player's current exp. Guarded by this
     double exp;
-
+    // Guarded by this
     double expMultiplier;
-    // players current level
+    // players current level. Guarded by this
     int level;
 
     // Whether the player's exp gains from gameplay are paused. Stored in the database
@@ -73,7 +81,7 @@ public class LeveledPlayer {
     /***
      * @return whether the player's exp gains from gameplay are paused in this system
      */
-    public boolean isPaused() {
+    public synchronized boolean isPaused() {
         return paused;
     }
 
@@ -81,7 +89,7 @@ public class LeveledPlayer {
      * Pauses or unpauses the player's exp gains from gameplay in this system. While paused, gainExp does nothing,
      * but incrementExp and the other setters still work, so admins can still change the player's exp and level.
      */
-    public void setPaused(boolean paused) {
+    public synchronized void setPaused(boolean paused) {
         this.paused = paused;
         dirty = true;
     }
@@ -92,7 +100,7 @@ public class LeveledPlayer {
      * @return whether the exp was given
      */
     public boolean gainExp(double expToAdd) {
-        if (paused) {
+        if (isPaused()) {
             plugin.debug(getPlayerName() + " didn't get " + expToAdd + " exp in " + system + ", their exp gains are paused");
             return false;
         }
@@ -126,8 +134,9 @@ public class LeveledPlayer {
      * Gets the player's data in the level system without blocking. Online players come from the cache and complete right away,
      * offline players are loaded from the database in the background.
      * <p>
-     * The future may complete on the database thread. Use the Bukkit scheduler to get back to the main thread before using
-     * most of the Bukkit API. Offline players' data isn't cached, so call save() after changing it.
+     * The future may complete on the database thread. Get back to the right thread before using most of the Bukkit API:
+     * the player's own scheduler (player.getScheduler()) for player state, or the global region scheduler otherwise.
+     * Both work on Paper and Folia. Offline players' data isn't cached, so call save() after changing it.
      * @return a future with the player's data, or null if they aren't in the level system or the system doesn't exist
      */
     public static CompletableFuture<LeveledPlayer> fromUuidAsync(UUID uuid, String systemName) {
@@ -160,7 +169,7 @@ public class LeveledPlayer {
         return fromUuid(p.getUniqueId(),systemName);
     }
 
-    public int getLevel() {
+    public synchronized int getLevel() {
         return level;
     }
 
@@ -169,7 +178,7 @@ public class LeveledPlayer {
      * Does NOT adjust exp. Use LeveledPlayer.adjustExp()
      * @param level
      */
-    public void setLevel(int level) {
+    public synchronized void setLevel(int level) {
         this.level = Math.clamp(level, 0, getSystem().getMaxLevel());
         dirty = true;
     }
@@ -177,7 +186,7 @@ public class LeveledPlayer {
     /***
      * @return how far the player is through their current level, from 0 to 1. 1 at max level
      */
-    public double getLevelProgress() {
+    public synchronized double getLevelProgress() {
         LevelSystem ls = getSystem();
         if (level >= ls.getMaxLevel()) {
             return 1;
@@ -194,11 +203,11 @@ public class LeveledPlayer {
     /***
      * @return the total exp needed to reach the next level
      */
-    public double getNextLevelExp() {
+    public synchronized double getNextLevelExp() {
         return getSystem().getExpRequirement(level);
     }
 
-    public double getExp() {
+    public synchronized double getExp() {
         return exp;
     }
 
@@ -207,7 +216,7 @@ public class LeveledPlayer {
      * Does NOT trigger a level up. Use LeveledPlayer.adjustLevel()
      * @param exp
      */
-    public void setExp(double exp) {
+    public synchronized void setExp(double exp) {
         this.exp = exp;
         dirty = true;
     }
@@ -217,7 +226,7 @@ public class LeveledPlayer {
      * the level system's multiplier, and any active booster.
      * @return the multiplier
      */
-    public double getExpMultiplier() {
+    public synchronized double getExpMultiplier() {
         return expMultiplier;
     }
 
@@ -227,13 +236,17 @@ public class LeveledPlayer {
      * @return the multiplier
      */
     public void setExpMultiplier(double expMultiplier) {
-        this.expMultiplier = expMultiplier;
+        synchronized (this) {
+            this.expMultiplier = expMultiplier;
+        }
         Player player = getPlayer();
         if (player == null) {
             // Can only store the multiplier on online players
             return;
         }
-        player.getPersistentDataContainer().set(NamespacedKeys.generatePlayerExpMultiplierKey(this.getSystemName()), PersistentDataType.DOUBLE,expMultiplier);
+        // The player's data container belongs to the thread that owns the player
+        Tasks.runForPlayer(player, () -> player.getPersistentDataContainer()
+                .set(NamespacedKeys.generatePlayerExpMultiplierKey(this.getSystemName()), PersistentDataType.DOUBLE, expMultiplier));
     }
 
     // The player's name for log messages, or their uuid if they're offline
@@ -255,33 +268,40 @@ public class LeveledPlayer {
         LevelSystem ls = getSystem();
         // An active booster multiplies the total, so a 2x booster doubles whatever the player would normally get
         double boosterMultiplier = plugin.getBoosterManager().getMultiplier(system);
-        double expGained = expToAdd * ls.getExpMultiplier() * this.expMultiplier * boosterMultiplier;
-        if (plugin.isDebugMode()) {
-            plugin.debug(getPlayerName() + " gained " + expGained + " exp in " + system + " (base " + expToAdd + ", system multiplier "
-                    + ls.getExpMultiplier() + " x player multiplier " + expMultiplier + " x booster " + boosterMultiplier + ")");
+        double expGained;
+        List<LevelChange> changes;
+        synchronized (this) {
+            expGained = expToAdd * ls.getExpMultiplier() * this.expMultiplier * boosterMultiplier;
+            if (plugin.isDebugMode()) {
+                plugin.debug(getPlayerName() + " gained " + expGained + " exp in " + system + " (base " + expToAdd + ", system multiplier "
+                        + ls.getExpMultiplier() + " x player multiplier " + expMultiplier + " x booster " + boosterMultiplier + ")");
+            }
+            this.exp += expGained;
+            dirty = true;
+            // Check if exp is under zero, and if it is, set it to zero
+            if (exp <= 0) {
+                exp = 0;
+            }
+            changes = adjustLevelLocked(ls);
         }
-        this.exp += expGained;
-        dirty = true;
-        // Check if exp is under zero, and if it is, set it to zero
-        if (exp <= 0) {
-            exp = 0;
-        }
-        // Show player the exp gain title
-        Player player = getPlayer();
-        if (ls.showExpGain() && player != null) {
-            // Show the exp actually gained after multipliers
-            String expMsg = ls.getExpGainMsg().replace("%exp%",EXP_FORMAT.get().format(expGained)).replace("%system%",system);
-            Component expGainMsg = MessageFormatter.format(player, expMsg);
 
-            player.sendActionBar(expGainMsg);
+        boolean showExpGain = ls.showExpGain();
+        runForPlayer(() -> {
+            // Show player the exp gain title
+            Player player = getPlayer();
+            if (showExpGain && player != null) {
+                // Show the exp actually gained after multipliers
+                String expMsg = ls.getExpGainMsg().replace("%exp%",EXP_FORMAT.get().format(expGained)).replace("%system%",system);
+                Component expGainMsg = MessageFormatter.format(player, expMsg);
 
-        }
-        adjustLevel();
-        // Let other plugins see the gain, after any level ups it caused
-        if (expGained > 0) {
-            ExpGainEvent expGainEvent = new ExpGainEvent(this, expGained, expToAdd);
-            runOnMainThread(expGainEvent::callEvent);
-        }
+                player.sendActionBar(expGainMsg);
+            }
+            fireLevelChanges(ls, changes);
+            // Let other plugins see the gain, after any level ups it caused
+            if (expGained > 0) {
+                new ExpGainEvent(this, expGained, expToAdd).callEvent();
+            }
+        });
     }
 
     /***
@@ -290,9 +310,14 @@ public class LeveledPlayer {
      * @param expToRemove
      */
     public void decrementExp(double expToRemove) {
-        this.exp = Math.max(0, this.exp - expToRemove);
-        dirty = true;
-        adjustLevel();
+        LevelSystem ls = getSystem();
+        List<LevelChange> changes;
+        synchronized (this) {
+            this.exp = Math.max(0, this.exp - expToRemove);
+            dirty = true;
+            changes = adjustLevelLocked(ls);
+        }
+        dispatchLevelChanges(ls, changes);
     }
 
     /***
@@ -300,16 +325,19 @@ public class LeveledPlayer {
      * Cached players are autosaved, and saved when they log off, so this is only needed to save right away.
      */
     public void save() {
-        // Clear before saving, so a change made while the save is being queued marks the player dirty again
-        dirty = false;
-        plugin.getDatabaseManager().saveLeveledPlayer(this);
+        // The values are taken and the save is queued under the lock, so saves reach the database in the order they were made
+        // and a change made at the same time can't be lost: it either makes it into this save or marks the player dirty again
+        synchronized (this) {
+            dirty = false;
+            plugin.getDatabaseManager().saveLeveledPlayer(this);
+        }
     }
 
     /***
      * Saves the player data to the database only if it changed since the last save.
      * @return true if the player was saved
      */
-    public boolean saveIfDirty() {
+    public synchronized boolean saveIfDirty() {
         if (!dirty) {
             return false;
         }
@@ -330,6 +358,20 @@ public class LeveledPlayer {
      */
     public void adjustLevel() {
         LevelSystem ls = getSystem();
+        List<LevelChange> changes;
+        synchronized (this) {
+            changes = adjustLevelLocked(ls);
+        }
+        dispatchLevelChanges(ls, changes);
+    }
+
+    // A level gained (up) or lost, newLevel is the level after it
+    private record LevelChange(boolean up, int newLevel) {}
+
+    // Changes the level to match exp and returns each level gained or lost, in order. Must hold the lock.
+    // Events and rewards for the changes are handled by the caller after releasing the lock
+    private List<LevelChange> adjustLevelLocked(LevelSystem ls) {
+        List<LevelChange> changes = List.of();
         // Negative exp would otherwise make the level down loop below run forever
         if (exp < 0) {
             exp = 0;
@@ -343,8 +385,10 @@ public class LeveledPlayer {
                 // decrease level
                 level--;
                 dirty = true;
-                LevelDownEvent levelDownEvent = new LevelDownEvent(this, level);
-                runOnMainThread(levelDownEvent::callEvent);
+                if (changes.isEmpty()) {
+                    changes = new ArrayList<>();
+                }
+                changes.add(new LevelChange(false, level));
 
                 // update exp requirement to reflect new level
                 expForCurrentLevel = ls.getExpRequirement(level-1);
@@ -358,28 +402,45 @@ public class LeveledPlayer {
                 // increase level
                 level++;
                 dirty = true;
-                int newLevel = level;
-                ls.sendLevelupMessage(getPlayer(),newLevel);
-                LevelUpEvent levelUpEvent = new LevelUpEvent(this, newLevel);
-                runOnMainThread(levelUpEvent::callEvent);
-                // Milestones dispatch commands, which must happen on the main thread
-                runOnMainThread(() -> ls.runMilestone(newLevel, getPlayer()));
+                if (changes.isEmpty()) {
+                    changes = new ArrayList<>();
+                }
+                changes.add(new LevelChange(true, level));
 
                 // update the exp requirement to reflect new level
                 expToNextLevel = ls.getExpRequirement(level);
             }
         }
-
-
-
+        return changes;
     }
 
-    // Runs immediately when already on the main thread, otherwise schedules it for the next tick
-    private void runOnMainThread(Runnable task) {
-        if (Bukkit.isPrimaryThread()) {
-            task.run();
+    private void dispatchLevelChanges(LevelSystem ls, List<LevelChange> changes) {
+        if (!changes.isEmpty()) {
+            runForPlayer(() -> fireLevelChanges(ls, changes));
+        }
+    }
+
+    // Sends the level up messages, calls the events and runs the milestones of each change. Must be on the player's thread
+    private void fireLevelChanges(LevelSystem ls, List<LevelChange> changes) {
+        for (LevelChange change : changes) {
+            if (change.up()) {
+                ls.sendLevelupMessage(getPlayer(), change.newLevel());
+                new LevelUpEvent(this, change.newLevel()).callEvent();
+                ls.runMilestone(change.newLevel(), getPlayer());
+            } else {
+                new LevelDownEvent(this, change.newLevel()).callEvent();
+            }
+        }
+    }
+
+    // Runs the task on the thread that owns the player, right away if this is that thread.
+    // Offline players (changed through the API) have no owning thread, so their tasks run on the global thread
+    private void runForPlayer(Runnable task) {
+        Player player = getPlayer();
+        if (player != null) {
+            Tasks.runForPlayer(player, task);
         } else {
-            Bukkit.getScheduler().runTask(plugin, task);
+            Tasks.runGlobal(task);
         }
     }
 
@@ -388,7 +449,7 @@ public class LeveledPlayer {
      * Adjusts this player's exp according to their current level.
      * This will always reset their exp to the minimum required for their current level.
      */
-    public void adjustExp() {
+    public synchronized void adjustExp() {
         LevelSystem ls = getSystem();
 
         double minExpForCurrentLevel = ls.getExpRequirement(level-1);

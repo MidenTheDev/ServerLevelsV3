@@ -1,7 +1,6 @@
 package us.to.midensthings.serverLevels.events;
 
 import io.papermc.paper.event.player.AsyncChatEvent;
-import org.bukkit.Bukkit;
 import org.bukkit.block.Block;
 import org.bukkit.Material;
 import org.bukkit.enchantments.Enchantment;
@@ -11,9 +10,13 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.entity.EntityDeathEvent;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
 import us.to.midensthings.serverLevels.ServerLevels;
 import us.to.midensthings.serverLevels.data.ExpRateLimiter;
 import us.to.midensthings.serverLevels.util.EntityUtil;
+import us.to.midensthings.serverLevels.util.Tasks;
 import us.to.midensthings.serverLevels.compat.MythicMobsCompat;
 import us.to.midensthings.serverLevels.systems.LevelSystem;
 import us.to.midensthings.serverLevels.systems.LeveledPlayer;
@@ -24,8 +27,8 @@ public class ExpGainBuiltin implements Listener {
     @EventHandler
     public void onChat(AsyncChatEvent event) {
         Player p = event.getPlayer();
-        // Chat events are async. Level ups run milestone commands and touch player data, so handle them on the main thread
-        Bukkit.getScheduler().runTask(plugin, () -> {
+        // Chat events are async. Level ups run milestone commands and touch player data, so handle them on the player's thread
+        Tasks.runForPlayer(p, () -> {
             if (!p.isOnline()) {
                 return;
             }
@@ -54,12 +57,16 @@ public class ExpGainBuiltin implements Listener {
 
         // Player was killed
         // Normally a separate event, but EntityDeathEvent and PlayerDeathEvent both fire when a player dies, so this is required
+        // The exp is worked out here, on the dead entity's thread, then given on the killer's thread. On Folia the killer is
+        // almost always in the same region, so this runs right away, but they could be in another one
+        Map<LevelSystem, Double> expBySystem = new LinkedHashMap<>();
         if (event.getEntity() instanceof Player victim) {
             // Repeats are counted per victim, so killing the same player over and over gives less exp
             ExpRateLimiter.Gain gain = plugin.getExpRateLimiter().recordGain(p, ExpRateLimiter.Source.PLAYER_KILL, victim.getUniqueId().toString());
             plugin.getLevelSystemRegistry().getAllSystems().forEach(system -> {
-                giveExp(p, system, system.getExpOnPlayerKill() * gain.multiplierFor(system));
+                expBySystem.put(system, system.getExpOnPlayerKill() * gain.multiplierFor(system));
             });
+            giveExpOnPlayerThread(p, expBySystem);
             return;
         }
 
@@ -95,7 +102,17 @@ public class ExpGainBuiltin implements Listener {
                 expToAdd = system.getMobKillExp(event.getEntityType(), fromSpawner);
             }
 
-            giveExp(p, system, expToAdd * gain.multiplierFor(system));
+            expBySystem.put(system, expToAdd * gain.multiplierFor(system));
+        });
+        giveExpOnPlayerThread(p, expBySystem);
+    }
+
+    // Gives each system's exp on the thread that owns the player, right away if this is that thread
+    private void giveExpOnPlayerThread(Player p, Map<LevelSystem, Double> expBySystem) {
+        Tasks.runForPlayer(p, () -> {
+            if (p.isOnline()) {
+                expBySystem.forEach((system, exp) -> giveExp(p, system, exp));
+            }
         });
     }
 
@@ -124,11 +141,16 @@ public class ExpGainBuiltin implements Listener {
         Player p = event.getPlayer();
         Block block = event.getBlock();
         if (plugin.hasCustomBlocks()) {
-            // ItemsAdder and CraftEngine may turn the block into their custom block after this event, so check a tick later
-            Bukkit.getScheduler().runTask(plugin, () -> {
-                if (p.isOnline()) {
-                    giveBlockPlaceExp(p, block.getType(), plugin.getCustomBlockId(block));
-                }
+            // ItemsAdder and CraftEngine may turn the block into their custom block after this event, so check a tick later.
+            // The block is read on the thread that owns it, then the exp is given on the player's thread (they may have moved)
+            Tasks.runAtLater(block.getLocation(), 1, () -> {
+                Material type = block.getType();
+                String customBlockId = plugin.getCustomBlockId(block);
+                Tasks.runForPlayer(p, () -> {
+                    if (p.isOnline()) {
+                        giveBlockPlaceExp(p, type, customBlockId);
+                    }
+                });
             });
             return;
         }

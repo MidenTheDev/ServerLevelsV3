@@ -1,5 +1,6 @@
 package us.to.midensthings.serverLevels.data;
 
+import us.to.midensthings.serverLevels.util.Tasks;
 import org.bukkit.Bukkit;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
@@ -425,10 +426,6 @@ public final class SystemConfigs {
         };
 
         // Async tasks can't be scheduled while the plugin is shutting down, so write right away then
-        if (plugin.isEnabled()) {
-            Bukkit.getScheduler().runTaskAsynchronously(plugin, write);
-        } else {
-            write.run();
-        }
+        Tasks.runAsync(write);
     }
 }

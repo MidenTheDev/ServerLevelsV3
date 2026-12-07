@@ -1,5 +1,6 @@
 package us.to.midensthings.serverLevels.commands;
 
+import us.to.midensthings.serverLevels.util.Tasks;
 import com.mojang.brigadier.Command;
 import com.mojang.brigadier.arguments.DoubleArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
@@ -252,9 +253,10 @@ public class SLCommands {
                                 LevelSystem system = plugin.getLevelSystemRegistry().getLevelSystem(levelSystem);
                                 if (system.getPlayerCache().getLeveledPlayer(p.getUniqueId()) == null) {
                                     // Insert, then load from the database instead of caching a blank record, in case their real data is still loading.
-                                    // Both run on the database thread in order, so the load always sees the new record
+                                    // Both run on the database thread in order, so the load always sees the new record.
+                                    // The load reads the player's data container, so it starts on the player's own thread (Folia)
                                     plugin.getDatabaseManager().initializePlayer(p.getUniqueId(), levelSystem);
-                                    PlayerLoader.loadOnlinePlayer(p, List.of(system));
+                                    Tasks.runForPlayer(p, () -> PlayerLoader.loadOnlinePlayer(p, List.of(system)));
                                 } else {
                                     Messages.send(sender, "system-already-joined", "system", levelSystem);
                                 }
@@ -322,8 +324,10 @@ public class SLCommands {
                                 if (lp != null) {
                                     lp.setExpMultiplier(multiplier);
                                 } else {
-                                    // Not in the system yet, store it so it applies if they're added later
-                                    p.getPersistentDataContainer().set(NamespacedKeys.generatePlayerExpMultiplierKey(systemName), PersistentDataType.DOUBLE,multiplier);
+                                    // Not in the system yet, store it so it applies if they're added later.
+                                    // The data container belongs to the player's own thread, which may not be the sender's on Folia
+                                    Tasks.runForPlayer(p, () -> p.getPersistentDataContainer()
+                                            .set(NamespacedKeys.generatePlayerExpMultiplierKey(systemName), PersistentDataType.DOUBLE, multiplier));
                                 }
                                 Messages.send(sender, "multiplier-set", "player", p.getName(), "multiplier", multiplier, "system", systemName);
                                 return Command.SINGLE_SUCCESS;

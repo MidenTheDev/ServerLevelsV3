@@ -16,8 +16,10 @@ import us.to.midensthings.serverLevels.ServerLevels;
 
 import java.lang.reflect.Field;
 import us.to.midensthings.serverLevels.util.EntityUtil;
+import us.to.midensthings.serverLevels.util.Tasks;
 
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
 
 /***
@@ -171,21 +173,21 @@ public class PKAbilityUseTracker implements Listener {
     private final BiConsumer<Player, String> onUse;
 
     // Instance ids of END abilities the player started, waiting for them to end
-    private final Set<Integer> endTracked = new HashSet<>();
+    private final Set<Integer> endTracked = ConcurrentHashMap.newKeySet();
     // END instances whose used field was true at some point while running
-    private final Set<Integer> usedWhileRunning = new HashSet<>();
-    private final Set<String> warnedFields = new HashSet<>();
+    private final Set<Integer> usedWhileRunning = ConcurrentHashMap.newKeySet();
+    private final Set<String> warnedFields = ConcurrentHashMap.newKeySet();
     // Instance ids already counted, so their later cooldowns don't count again
-    private final Set<Integer> creditedInstances = new HashSet<>();
+    private final Set<Integer> creditedInstances = ConcurrentHashMap.newKeySet();
     // Instance ids counted through a cooldown with a different name, so their own cooldown doesn't count again
-    private final Set<Integer> creditedByOtherName = new HashSet<>();
+    private final Set<Integer> creditedByOtherName = ConcurrentHashMap.newKeySet();
     // Instance ids that started another ability while running
-    private final Set<Integer> spawnedChild = new HashSet<>();
+    private final Set<Integer> spawnedChild = ConcurrentHashMap.newKeySet();
     // Abilities counted this tick from a cooldown added in their constructor, waiting to start so their instance can be marked
-    private final Set<String> pendingConstructorCredits = new HashSet<>();
+    private final Set<String> pendingConstructorCredits = ConcurrentHashMap.newKeySet();
 
     // Uses counted this tick, so one use that starts several instances at once only counts once
-    private final Set<String> countedThisTick = new HashSet<>();
+    private final Set<String> countedThisTick = ConcurrentHashMap.newKeySet();
     private long countedTick = -1;
 
     public PKAbilityUseTracker(BiConsumer<Player, String> onUse) {
@@ -338,7 +340,7 @@ public class PKAbilityUseTracker implements Listener {
         }
 
         // Check the cooldown a tick later. Attribute changes like AvatarState's are applied after this event
-        Bukkit.getScheduler().runTask(plugin, () -> {
+        Tasks.runForPlayerLater(player, 1, () -> {
             if (trigger == Trigger.AUTO && ability.getCooldown() > 0) {
                 // Counted when its cooldown is added instead
                 return;
@@ -369,7 +371,7 @@ public class PKAbilityUseTracker implements Listener {
         }
         // Removed a tick later, so a cooldown added while it's being removed still sees it as credited
         int id = ability.getId();
-        Bukkit.getScheduler().runTask(plugin, () -> {
+        Tasks.runGlobalLater(1, () -> {
             creditedInstances.remove(id);
             creditedByOtherName.remove(id);
             spawnedChild.remove(id);

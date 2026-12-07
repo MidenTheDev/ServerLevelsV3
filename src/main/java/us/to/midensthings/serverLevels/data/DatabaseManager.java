@@ -419,17 +419,12 @@ public class DatabaseManager {
 
     /***
      * Loads the player's data for each of the systems, adding them to auto add systems first.
-     * @param onLoaded called on the main thread with the loaded data by system name. Systems the player isn't in are left out.
+     * @param onLoaded called on the database thread with the loaded data by system name. Systems the player isn't in are left out.
+     *                 Use Tasks to get onto the right thread before touching the Bukkit API.
      */
     @ApiStatus.Internal
     public void loadPlayerAsync(UUID uuid, List<SystemLoad> systems, Consumer<Map<String, LeveledPlayer>> onLoaded) {
-        runOnDbThread(() -> {
-            Map<String, LeveledPlayer> loaded = loadPlayerRecords(uuid, systems);
-            // Can't schedule tasks once the plugin is shutting down
-            if (plugin.isEnabled()) {
-                Bukkit.getScheduler().runTask(plugin, () -> onLoaded.accept(loaded));
-            }
-        });
+        runOnDbThread(() -> onLoaded.accept(loadPlayerRecords(uuid, systems)));
     }
 
     private Map<String, LeveledPlayer> loadPlayerRecords(UUID uuid, List<SystemLoad> systems) {
@@ -492,12 +487,18 @@ public class DatabaseManager {
     }
 
     public void saveLeveledPlayer(LeveledPlayer lp) {
-        // Capture the values now, the LeveledPlayer may change before the async task runs
+        // Capture the values now, the LeveledPlayer may change before the async task runs.
+        // Taken together under its lock, so the saved exp, level and paused all come from the same moment
         String system = lp.getSystemName();
-        double exp = lp.getExp();
-        int level = lp.getLevel();
-        boolean paused = lp.isPaused();
         String uuid = lp.getUuid().toString();
+        double exp;
+        int level;
+        boolean paused;
+        synchronized (lp) {
+            exp = lp.getExp();
+            level = lp.getLevel();
+            paused = lp.isPaused();
+        }
 
         runOnDbThread(() -> {
             try (Connection connection = dataSource.getConnection()) {

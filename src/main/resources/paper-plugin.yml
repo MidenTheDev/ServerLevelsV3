@@ -4,6 +4,8 @@ version: '${version}'
 main: us.to.midensthings.serverLevels.ServerLevels
 api-version: '26.1.2'
 load: POSTWORLD
+# Runs on Folia's regionised threads as well as Paper
+folia-supported: true
 
 dependencies:
   server:

@@ -8,6 +8,7 @@ import org.jetbrains.annotations.ApiStatus;
 import us.to.midensthings.serverLevels.ServerLevels;
 import us.to.midensthings.serverLevels.systems.LevelSystem;
 import us.to.midensthings.serverLevels.util.NamespacedKeys;
+import us.to.midensthings.serverLevels.util.Tasks;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -46,7 +47,7 @@ public final class PlayerLoader {
 
     /***
      * Loads an online player's data for every system they aren't cached in yet, in the background.
-     * Must be called on the main thread.
+     * Must be called on the thread that owns the player (the main thread on Paper), see loadOnlinePlayerSafely.
      */
     public static void loadOnlinePlayer(Player p) {
         loadOnlinePlayer(p, plugin.getLevelSystemRegistry().getAllSystems().stream()
@@ -55,15 +56,26 @@ public final class PlayerLoader {
     }
 
     /***
+     * Loads an online player's data for every system they aren't cached in yet, from any thread.
+     * Hops onto the thread that owns the player first, since their data container belongs to it.
+     */
+    public static void loadOnlinePlayerSafely(Player p) {
+        Tasks.runForPlayer(p, () -> loadOnlinePlayer(p));
+    }
+
+    /***
      * Loads an online player's data for the given systems in the background.
-     * Must be called on the main thread.
+     * Must be called on the thread that owns the player (the main thread on Paper).
      */
     public static void loadOnlinePlayer(Player p, Collection<LevelSystem> systems) {
         if (systems.isEmpty()) {
             return;
         }
         UUID uuid = p.getUniqueId();
-        plugin.getDatabaseManager().loadPlayerAsync(uuid, buildLoads(p.getPersistentDataContainer(), systems), loaded -> {
+        plugin.getDatabaseManager().loadPlayerAsync(uuid, buildLoads(p.getPersistentDataContainer(), systems),
+                // Cached on the player's own thread, so it can't run at the same time as their quit. If they log off first,
+                // the task is dropped
+                loaded -> Tasks.runForPlayer(p, () -> {
             // Skip if the player logged off (or reconnected as a new session) while loading
             if (Bukkit.getPlayer(uuid) != p) {
                 return;
@@ -74,6 +86,6 @@ public final class PlayerLoader {
                     system.getPlayerCache().putIfAbsent(uuid, lp);
                 }
             });
-        });
+        }));
     }
 }

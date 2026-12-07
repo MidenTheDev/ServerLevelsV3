@@ -10,6 +10,7 @@ import us.to.midensthings.serverLevels.util.DurationParser;
 
 import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 
 /***
  * Lowers the exp a player gets from doing the same thing over and over, like a mob grinder killing the same mob
@@ -116,8 +117,9 @@ public class ExpRateLimiter {
     private volatile long longestWindowMillis = 0;
     private volatile int mostRepeatsNeeded = 0;
 
-    // Times of recent exp gains for each player, by source key
-    private final Map<UUID, Map<String, ArrayDeque<Long>>> recentGains = new HashMap<>();
+    // Times of recent exp gains for each player, by source key. Each player's map is locked on its own, so players in
+    // different Folia regions don't wait on each other
+    private final Map<UUID, Map<String, ArrayDeque<Long>>> recentGains = new ConcurrentHashMap<>();
 
     /***
      * Reads the default settings from config.yml and each level system's overrides from its file in systems/
@@ -140,14 +142,12 @@ public class ExpRateLimiter {
             }
         }
 
-        synchronized (this) {
-            defaults = newDefaults;
-            systemSettings = newSystemSettings;
-            longestWindowMillis = longestWindow;
-            mostRepeatsNeeded = mostRepeats;
-            if (longestWindow == 0) {
-                recentGains.clear();
-            }
+        defaults = newDefaults;
+        systemSettings = newSystemSettings;
+        mostRepeatsNeeded = mostRepeats;
+        longestWindowMillis = longestWindow;
+        if (longestWindow == 0) {
+            recentGains.clear();
         }
     }
 
@@ -202,33 +202,38 @@ public class ExpRateLimiter {
      * counts as one repeat, then use the result's multiplierFor for each system's exp.
      * @param key what was done, e.g. the mob type or ability name. Repeats are counted per key
      */
-    public synchronized Gain recordGain(Player p, Source source, String key) {
+    public Gain recordGain(Player p, Source source, String key) {
         long now = System.currentTimeMillis();
-        if (longestWindowMillis == 0) {
+        String fullKey = source.getConfigKey() + ":" + key;
+        long longestWindow = longestWindowMillis;
+        if (longestWindow == 0) {
             // No system limits anything, nothing to record
-            return new Gain(source, source.getConfigKey() + ":" + key, now, new long[0]);
+            return new Gain(source, fullKey, now, new long[0]);
         }
+        int maxRepeats = mostRepeatsNeeded;
 
-        ArrayDeque<Long> times = recentGains
-                .computeIfAbsent(p.getUniqueId(), uuid -> new HashMap<>())
-                .computeIfAbsent(source.getConfigKey() + ":" + key, k -> new ArrayDeque<>());
-        while (!times.isEmpty() && now - times.peekFirst() > longestWindowMillis) {
-            times.pollFirst();
-        }
-        long[] earlier = times.stream().mapToLong(Long::longValue).toArray();
+        Map<String, ArrayDeque<Long>> playerGains = recentGains.computeIfAbsent(p.getUniqueId(), uuid -> new HashMap<>());
+        long[] earlier;
+        synchronized (playerGains) {
+            ArrayDeque<Long> times = playerGains.computeIfAbsent(fullKey, k -> new ArrayDeque<>());
+            while (!times.isEmpty() && now - times.peekFirst() > longestWindow) {
+                times.pollFirst();
+            }
+            earlier = times.stream().mapToLong(Long::longValue).toArray();
 
-        times.addLast(now);
-        // Once every system is at its minimum multiplier, older entries don't change anything, so cap the memory used
-        while (times.size() > mostRepeatsNeeded) {
-            times.pollFirst();
+            times.addLast(now);
+            // Once every system is at its minimum multiplier, older entries don't change anything, so cap the memory used
+            while (times.size() > maxRepeats) {
+                times.pollFirst();
+            }
         }
-        return new Gain(source, source.getConfigKey() + ":" + key, now, earlier);
+        return new Gain(source, fullKey, now, earlier);
     }
 
     /***
      * Forgets a player's recent gains, called when they log off
      */
-    public synchronized void clearPlayer(UUID uuid) {
+    public void clearPlayer(UUID uuid) {
         recentGains.remove(uuid);
     }
 }

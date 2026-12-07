@@ -1,5 +1,6 @@
 package us.to.midensthings.serverLevels.compat.events;
 
+import us.to.midensthings.serverLevels.util.Tasks;
 import com.projectkorra.projectkorra.Element;
 import com.projectkorra.projectkorra.ability.CoreAbility;
 import com.projectkorra.projectkorra.event.*;
@@ -215,7 +216,9 @@ public class ProjectKorraCompatEvents implements Listener {
             // Player isn't in this system
             return;
         }
-        lp.gainExp(exp);
+        // Damage and death events fire on the target's thread, which on Folia may not own the attacker. gainExp reads the
+        // player's game mode and world, so give it on the player's own thread (right away if this is that thread)
+        Tasks.runForPlayer(player, () -> lp.gainExp(exp));
     }
 
 }

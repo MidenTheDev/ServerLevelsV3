@@ -27,6 +27,8 @@ import java.util.function.Function;
  * Commands for editing existing level systems. Changes apply right away, /ls save writes them to the system's file in systems/.
  */
 public class LSCommands {
+    // Makes checking a new system's name and registering it one step
+    private static final Object CREATE_LOCK = new Object();
 
     private final ServerLevels plugin = ServerLevels.getPlugin(ServerLevels.class);
 
@@ -113,15 +115,18 @@ public class LSCommands {
                                     Messages.send(sender, "invalid-system-name");
                                     return Command.SINGLE_SUCCESS;
                                 }
-                                String existingName = findExistingSystemName(systemName);
-                                if (existingName != null) {
-                                    Messages.send(sender, "system-name-taken", "system", existingName);
-                                    return Command.SINGLE_SUCCESS;
-                                }
+                                // Locked so two admins (in different Folia regions, or the console) can't create the same name at once
+                                synchronized (CREATE_LOCK) {
+                                    String existingName = findExistingSystemName(systemName);
+                                    if (existingName != null) {
+                                        Messages.send(sender, "system-name-taken", "system", existingName);
+                                        return Command.SINGLE_SUCCESS;
+                                    }
 
-                                // Create the table first. It's queued on the database thread, so players added to the system later always find it
-                                plugin.getDatabaseManager().createTable(systemName);
-                                plugin.getLevelSystemRegistry().registerLevelSystem(LevelSystem.createEmpty(systemName));
+                                    // Create the table first. It's queued on the database thread, so players added to the system later always find it
+                                    plugin.getDatabaseManager().createTable(systemName);
+                                    plugin.getLevelSystemRegistry().registerLevelSystem(LevelSystem.createEmpty(systemName));
+                                }
 
                                 Messages.send(sender, "system-created", "system", systemName);
                                 // The name is only letters, numbers and underscores, so it's safe inside the click actions
