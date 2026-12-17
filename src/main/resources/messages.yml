@@ -52,6 +52,7 @@ progress-bar-segments: 40
 setting-changed: '<#008000>Changed %setting% of %system% from %old% to %new%'
 setting-changed-save-reminder: '<#808080>Use /ls save %system% to keep this change after a reload or restart'
 invalid-scalar-type: '<#ff0000>Invalid scalar type! Use LINEAR, EXPONENTIAL or SQRT'
+invalid-exp-gain: '<#ff0000>Invalid exp gain! Use one of the suggestions, like chat, kill, block-break or harvest-crop'
 system-saved: '<#008000>Saved level system %system% to systems/%system%.yml'
 invalid-system-name: '<#ff0000>Level system names can only contain letters, numbers, and underscores!'
 system-name-taken: '<#ff0000>A level system named %system% already exists!'

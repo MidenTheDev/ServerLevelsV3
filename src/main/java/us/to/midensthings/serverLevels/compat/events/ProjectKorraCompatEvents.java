@@ -32,7 +32,7 @@ public class ProjectKorraCompatEvents implements Listener {
     }
 
     public void reloadConfig() {
-        // The projectkorra section of each system file, keyed by system name
+        // The exp-gain.projectkorra section of each system file, keyed by system name
         pkConf = plugin.getCompatConf(SystemConfigs.PROJECTKORRA);
     }
 
@@ -56,7 +56,7 @@ public class ProjectKorraCompatEvents implements Listener {
             // player death. Repeats are counted per victim, so killing the same player over and over gives less exp
             ExpRateLimiter.Gain gain = plugin.getExpRateLimiter().recordGain(attacker, ExpRateLimiter.Source.BENDING_KILL, victim.getUniqueId().toString());
             plugin.getLevelSystemRegistry().getAllSystems().forEach(levelSystem -> {
-                double expFromAbility = getAbilityExp(levelSystem, "kill-player", abilityName);
+                double expFromAbility = getAbilityExp(levelSystem, "player-kill", abilityName);
                 giveExp(attacker, levelSystem, expFromAbility * gain.multiplierFor(levelSystem));
             });
 
@@ -65,7 +65,7 @@ public class ProjectKorraCompatEvents implements Listener {
             ExpRateLimiter.Gain gain = plugin.getExpRateLimiter().recordGain(attacker, ExpRateLimiter.Source.BENDING_KILL, mobKey(event.getEntity()));
             boolean fromSpawner = EntityUtil.isFromSpawner(event.getEntity());
             plugin.getLevelSystemRegistry().getAllSystems().forEach(levelSystem -> {
-                double expFromAbility = getAbilityExp(levelSystem, "kill-mob", abilityName);
+                double expFromAbility = getAbilityExp(levelSystem, "kill", abilityName);
                 double expFromMob = getMobExp(levelSystem, "kill", event.getEntity());
                 double spawnerMultiplier = fromSpawner ? levelSystem.getSpawnerMobMultiplier() : 1;
                 giveExp(attacker, levelSystem, (expFromAbility + expFromMob) * spawnerMultiplier * gain.multiplierFor(levelSystem));
@@ -101,7 +101,7 @@ public class ProjectKorraCompatEvents implements Listener {
         if (event.getEntity() instanceof Player) {
             // player damaged
             plugin.getLevelSystemRegistry().getAllSystems().forEach(levelSystem -> {
-                double expFromAbility = getAbilityExp(levelSystem, "damage-player", abilityName);
+                double expFromAbility = getAbilityExp(levelSystem, "player-damage", abilityName);
                 giveExp(source, levelSystem, expFromAbility * gain.multiplierFor(levelSystem));
             });
 
@@ -109,7 +109,7 @@ public class ProjectKorraCompatEvents implements Listener {
             // mob damaged
             boolean fromSpawner = EntityUtil.isFromSpawner(event.getEntity());
             plugin.getLevelSystemRegistry().getAllSystems().forEach(levelSystem -> {
-                double expFromAbility = getAbilityExp(levelSystem, "damage-mob", abilityName);
+                double expFromAbility = getAbilityExp(levelSystem, "damage", abilityName);
                 double expFromMob = getMobExp(levelSystem, "damage", event.getEntity());
                 double spawnerMultiplier = fromSpawner ? levelSystem.getSpawnerMobMultiplier() : 1;
                 giveExp(source, levelSystem, (expFromAbility + expFromMob) * spawnerMultiplier * gain.multiplierFor(levelSystem));
@@ -141,9 +141,9 @@ public class ProjectKorraCompatEvents implements Listener {
     }
 
     /***
-     * Gets the exp for an ability from the system's projectkorra section, checking the ability first, then its sub-element
-     * (e.g. lightning), then its element (e.g. fire), then the defaults
-     * @param type use, kill-player, kill-mob, damage-player or damage-mob
+     * Gets the exp for an ability from the system's exp-gain.projectkorra section, checking the ability first, then its
+     * sub-element (e.g. lightning), then its element (e.g. fire), then the section's own values
+     * @param type use, kill, player-kill, damage or player-damage
      */
     private double getAbilityExp(LevelSystem levelSystem, String type, String abilityName) {
         ConfigurationSection settings = pkConf.getConfigurationSection(levelSystem.getSystemName());
@@ -167,7 +167,8 @@ public class ProjectKorraCompatEvents implements Listener {
                 element = element instanceof Element.SubElement subElement ? subElement.getParentElement() : null;
             }
         }
-        return settings.getDouble("defaults." + type, 0);
+        // Left out means no exp
+        return settings.isConfigurationSection(type) ? 0 : settings.getDouble(type, 0);
     }
 
     // The exp of the given type for the named entry (ability or element, any case), or null if it doesn't set one

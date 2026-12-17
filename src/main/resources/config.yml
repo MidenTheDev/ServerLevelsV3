@@ -41,14 +41,24 @@ rate-limiter:
   reduction-per-repeat: 0.1
   # Exp never drops below this fraction of normal. 0 lets it drop to no exp at all
   minimum-multiplier: 0.1
-  # Which kinds of exp are limited. block-break is off by default, since mining the same block is normal play
+  # Which kinds of exp are limited. block-break and harvest-crop are off by default, since mining the same block or
+  # harvesting the same crop is normal play
   sources:
     chat: true
     mob-kill: true
     player-kill: true
     block-break: false
     block-place: true
+    harvest-crop: false
     enchanting: false
+    fishing: true
+    smelting: false
+    breeding: true
+    taming: true
+    trading: true
+    shearing: true
+    advancement: false
+    vanilla-exp: false
     bending-ability: true
     bending-damage: true
     bending-kill: true
@@ -59,4 +69,4 @@ rate-limiter:
 booster-start-message: "<gold>A <yellow>%multiplier%x</yellow> exp booster for <yellow>%system%</yellow> has started! It lasts <yellow>%duration%</yellow>.</gold>"
 booster-end-message: "<gold>The <yellow>%multiplier%x</yellow> exp booster for <yellow>%system%</yellow> has ended.</gold>"
 
-config-version: '2.6'
+config-version: '2.7'

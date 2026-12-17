@@ -6,6 +6,7 @@ auto-add-players: false
 max-level: 20
 exp-multiplier: 1.0
 ignore-creative: true
+ignore-placed-blocks: true
 disabled-worlds: []
 
 levelup-message: '<green>You leveled up! New mining level: %level%</green>'
@@ -15,12 +16,10 @@ exp-gain-message: ''
 booster-start-message: ''
 booster-end-message: ''
 
+# Only mining gives exp in this system, everything left out gives none
 exp-gain:
-  on-chat: 0.0
-  on-mobkill: 0.0
-  on-playerkill: 0.0
-  on-blockbreak: 0.1
-  on-blockplace: 0.0
+  built-in:
+    block-break: 0.1
 
 spawner-mobs:
   exp-multiplier: 1.0

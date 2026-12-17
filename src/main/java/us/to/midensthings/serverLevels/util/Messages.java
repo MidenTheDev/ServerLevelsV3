@@ -10,6 +10,7 @@ import org.bukkit.configuration.file.YamlConfiguration;
 import us.to.midensthings.serverLevels.ServerLevels;
 
 import java.io.File;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
@@ -43,7 +44,31 @@ public final class Messages {
             plugin.getLogger().warning("Could not read the default messages: " + e.getMessage());
         }
         defaults = newDefaults;
-        messages = YamlConfiguration.loadConfiguration(file);
+        YamlConfiguration loaded = YamlConfiguration.loadConfiguration(file);
+        addMissingMessages(plugin, file, loaded, newDefaults);
+        messages = loaded;
+    }
+
+    // Messages added in an update already work from the jar's defaults, but are written into messages.yml too (with their
+    // comments) so server owners can see and change them. Messages a server set to '' are kept, they're still in the file
+    private static void addMissingMessages(ServerLevels plugin, File file, YamlConfiguration messages, YamlConfiguration defaults) {
+        List<String> added = new ArrayList<>();
+        for (String key : defaults.getKeys(false)) {
+            if (!messages.contains(key)) {
+                messages.set(key, defaults.get(key));
+                messages.setComments(key, defaults.getComments(key));
+                added.add(key);
+            }
+        }
+        if (added.isEmpty()) {
+            return;
+        }
+        try {
+            messages.save(file);
+            plugin.getLogger().info("Added " + added.size() + " new message" + (added.size() == 1 ? "" : "s") + " to messages.yml: " + String.join(", ", added));
+        } catch (IOException e) {
+            plugin.getLogger().warning("Could not add new messages to messages.yml: " + e.getMessage());
+        }
     }
 
     /***

@@ -27,24 +27,46 @@ public class ExpRateLimiter {
      * The kinds of exp sources, each can be limited or not in the config
      */
     public enum Source {
-        CHAT("chat"),
-        MOB_KILL("mob-kill"),
-        PLAYER_KILL("player-kill"),
-        BLOCK_BREAK("block-break"),
-        BLOCK_PLACE("block-place"),
-        ENCHANTING("enchanting"),
-        BENDING_ABILITY("bending-ability"),
-        BENDING_DAMAGE("bending-damage"),
-        BENDING_KILL("bending-kill");
+        CHAT("chat", true),
+        MOB_KILL("mob-kill", true),
+        PLAYER_KILL("player-kill", true),
+        // Mining the same block over and over is normal play
+        BLOCK_BREAK("block-break", false),
+        BLOCK_PLACE("block-place", true),
+        // Harvesting the same crop over and over is normal farming
+        HARVEST_CROP("harvest-crop", false),
+        ENCHANTING("enchanting", false),
+        FISHING("fishing", true),
+        SMELTING("smelting", false),
+        BREEDING("breeding", true),
+        TAMING("taming", true),
+        TRADING("trading", true),
+        SHEARING("shearing", true),
+        // Each advancement only completes once
+        ADVANCEMENT("advancement", false),
+        // Every exp orb counts as a repeat, so limiting it would cut off normal play almost straight away
+        VANILLA_EXP("vanilla-exp", false),
+        BENDING_ABILITY("bending-ability", true),
+        BENDING_DAMAGE("bending-damage", true),
+        BENDING_KILL("bending-kill", true);
 
         private final String configKey;
+        private final boolean limitedByDefault;
 
-        Source(String configKey) {
+        Source(String configKey, boolean limitedByDefault) {
             this.configKey = configKey;
+            this.limitedByDefault = limitedByDefault;
         }
 
         public String getConfigKey() {
             return configKey;
+        }
+
+        /***
+         * @return whether the source is limited when the rate-limiter section doesn't say
+         */
+        public boolean isLimitedByDefault() {
+            return limitedByDefault;
         }
     }
 
@@ -173,14 +195,14 @@ public class ExpRateLimiter {
             }
         }
 
-        // Sources not listed keep the fallback's setting. With no fallback, every source except block breaking and
-        // enchanting is limited, same as the default config.yml
+        // Sources not listed keep the fallback's setting. With no fallback, each source uses its own default,
+        // same as the default config.yml
         boolean fallbackHasSources = fallback.enabled();
         EnumSet<Source> limited = EnumSet.noneOf(Source.class);
         for (Source source : Source.values()) {
             boolean defaultValue = fallbackHasSources
                     ? fallback.limitedSources().contains(source)
-                    : source != Source.BLOCK_BREAK && source != Source.ENCHANTING;
+                    : source.isLimitedByDefault();
             if (section.getBoolean("sources." + source.getConfigKey(), defaultValue)) {
                 limited.add(source);
             }

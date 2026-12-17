@@ -12,6 +12,10 @@ exp-multiplier: 1.0
 
 # Players in creative or spectator mode don't gain exp in this system
 ignore-creative: true
+# Blocks placed by players give no block-break or harvest-crop exp, so players can't place and break the same block over and
+# over. Cobblestone, stone, obsidian and basalt made by lava and water count as placed, so generators don't give exp either.
+# Plants that grow or spread on their own count as natural once they grow
+ignore-placed-blocks: true
 # Worlds where nobody gains exp in this system
 disabled-worlds: []
 
@@ -25,13 +29,87 @@ exp-gain-message: "<green>Gained </green><dark_green>%exp%</dark_green><green> e
 # booster-start-message: ''
 # booster-end-message: ''
 
-# Exp given for each action. Mobs and blocks below can override these
+# Exp given for each action. Anything left out gives no exp in this system. Mobs and blocks below can override these
 exp-gain:
-  on-chat: 0.2
-  on-mobkill: 0.4
-  on-playerkill: 0.6
-  on-blockbreak: 0.01
-  on-blockplace: 0.01
+  built-in:
+    chat: 0.2
+    # Killing a mob, see the mobs section
+    kill: 0.4
+    player-kill: 0.6
+    # Breaking any block except crops and plants that grow or spread, see the blocks section
+    block-break: 0.01
+    block-place: 0.01
+    # Breaking a fully grown crop, right clicking berries, or breaking a plant that grew or spread on its own: sugar cane,
+    # cactus, bamboo, kelp, vines, glow lichen, mushrooms, fungi, melons, pumpkins, chorus, sea pickles. Breaking sugar cane,
+    # cactus and the like counts every block of it that breaks. Crops never give block-break exp, at any stage
+    harvest-crop: 0.05
+    # Catching a fish (or anything else) with a fishing rod
+    fish: 0.3
+    # Enchanting an item at an enchanting table
+    enchant: 0.4
+    # Per item taken out of a furnace, smoker or blast furnace
+    smelt: 0.01
+    breed: 0.2
+    tame: 0.5
+    # Per trade with a villager or wandering trader
+    trade: 0.1
+    shear: 0.1
+    # Completing an advancement. Recipe unlocks don't count
+    advancement: 1.0
+    # Per point of vanilla exp picked up from exp orbs
+    vanilla-exp: 0.0
+  # Only used when NouveauEnchanting is installed. enchant is the exp for any enchantment, enchantments sets it for specific
+  # enchantments and levels
+  nouveauenchanting:
+    enchant: 0.4
+    enchantments:
+      sharpness:
+        2: 0.6
+        3: 0.8
+        4: 1.0
+        5: 1.2
+  # Only used when ProjectKorra is installed. Exp for each ability comes from abilities, then its element (or sub-element) in
+  # elements, then the values here. Each can set: use, kill, player-kill, damage, player-damage
+  projectkorra:
+    use: 0.1
+    kill: 0.6
+    player-kill: 0.8
+    damage: 0.02
+    player-damage: 0.04
+    # Exp for every ability of an element or sub-element: air, water, earth, fire, chi, avatar, or a sub-element like
+    # lightning, lava or bluefire. Sub-elements are checked before their element
+    elements: {}
+    #   lightning:
+    #     use: 0.5
+    abilities:
+      AvatarState:
+        use: 2.0
+      EarthSmash:
+        use: 1.0
+        kill: 0.1
+        player-kill: 0.1
+        damage: 0.1
+        player-damage: 0.1
+      Lightning:
+        use: 2.0
+        kill: 0.4
+        player-kill: 0.4
+        damage: 0.4
+        player-damage: 0.4
+    # Extra exp for bending specific mobs, added to the ability's exp
+    mobs:
+      kill:
+        ENDERMAN: 0.1
+        MANNEQUIN: 0.7
+      damage:
+        ENDERMAN: 0.1
+        MANNEQUIN: 0.1
+  # Only used when MythicMobs is installed. kill is the exp for any mythic mob, mobs sets it for specific ones.
+  # Mythic mobs from a mob spawner are multiplied by spawner-mobs.exp-multiplier
+  mythicmobs:
+    kill: 0.1
+    mobs:
+      SkeletalKnight: 1.2
 
 spawner-mobs:
   # Multiplies exp from killing or bending mobs that came from a mob spawner, e.g. 0.25 for a quarter of the normal exp.
@@ -58,7 +136,7 @@ exp-requirements:
   # instead, so the curve flattens out once it reaches this. 0 for no limit
   max-exp-req: 0.0
 
-# How much exp each mob gives in this system. Mobs not listed use exp-gain.on-mobkill.
+# How much exp each mob gives in this system. Mobs not listed use exp-gain.built-in.kill.
 # Besides mob names, you can use entity tags like '#minecraft:skeletons' and wildcards like '*_SPIDER'.
 # When several match, the most specific wins: a mob's own name, then a tag, then a wildcard
 mobs:
@@ -68,7 +146,8 @@ mobs:
   spawner:
     ZOMBIE: 0.05
 
-# How much exp each block gives in this system. Blocks not listed use exp-gain.on-blockbreak and exp-gain.on-blockplace.
+# How much exp each block gives in this system. Blocks not listed use exp-gain.built-in's block-break, block-place and
+# harvest-crop.
 # Besides block names, you can use block tags like '#minecraft:logs', wildcards like '*_ORE', and blocks from
 # ItemsAdder ('itemsadder:namespace:id') or CraftEngine ('craftengine:namespace:id'). When several match, the most
 # specific wins: a block's own name, then a tag, then a wildcard. Custom blocks never use the vanilla block they're made from
@@ -80,6 +159,10 @@ blocks:
   # Only blocks where silk touch is different from break
   break-silk-touch: {}
   place: {}
+  # Crops and plants that grow or spread, see harvest-crop above
+  harvest: {}
+  #   SUGAR_CANE: 0.02
+  #   '#minecraft:crops': 0.1
 
 # Rewards for reaching a level. Each key is a level, or every-N for every multiple of N (every-10 runs at 10, 20, 30, ...).
 # Messages and commands can use %player%, %level% and %system%. Messages use MiniMessage. Permissions require LuckPerms.
@@ -113,59 +196,3 @@ milestones:
       - 'give %player% diamond 1'
     messages:
       - '<green>You''ve earned a diamond for reaching level 20!</green>'
-
-# Only used when ProjectKorra is installed. Exp for each ability comes from abilities, then its element (or sub-element) in
-# elements, then defaults. Each can set: use, kill-player, kill-mob, damage-player, damage-mob
-projectkorra:
-  # Exp for every ability, unless its element or the ability itself sets its own
-  defaults:
-    use: 0.1
-    kill-player: 0.8
-    kill-mob: 0.6
-    damage-player: 0.04
-    damage-mob: 0.02
-  # Exp for every ability of an element or sub-element: air, water, earth, fire, chi, avatar, or a sub-element like lightning,
-  # lava or bluefire. Sub-elements are checked before their element
-  elements: {}
-  #   lightning:
-  #     use: 0.5
-  abilities:
-    AvatarState:
-      use: 2.0
-    EarthSmash:
-      use: 1.0
-      kill-player: 0.1
-      kill-mob: 0.1
-      damage-player: 0.1
-      damage-mob: 0.1
-    Lightning:
-      use: 2.0
-      kill-player: 0.4
-      kill-mob: 0.4
-      damage-player: 0.4
-      damage-mob: 0.4
-  # Extra exp for bending specific mobs, added to the ability's exp
-  mobs:
-    kill:
-      ENDERMAN: 0.1
-      MANNEQUIN: 0.7
-    damage:
-      ENDERMAN: 0.1
-      MANNEQUIN: 0.1
-
-# Only used when MythicMobs is installed
-mythicmobs:
-  on-mobkill: 0.1
-  mobs:
-    SkeletalKnight: 1.2
-
-# Only used when NouveauEnchanting is installed
-nouveauenchanting:
-  exp-gain:
-    on-enchant: 0.4
-  enchantments:
-    sharpness:
-      2: 0.6
-      3: 0.8
-      4: 1.0
-      5: 1.2

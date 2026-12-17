@@ -15,6 +15,7 @@ import io.papermc.paper.command.brigadier.Commands;
 import org.bukkit.command.CommandSender;
 import us.to.midensthings.serverLevels.ServerLevels;
 import us.to.midensthings.serverLevels.data.LevelSystemRegistry;
+import us.to.midensthings.serverLevels.systems.BuiltInExpGain;
 import us.to.midensthings.serverLevels.systems.LevelSystem;
 import us.to.midensthings.serverLevels.systems.ScalarType;
 import us.to.midensthings.serverLevels.util.Messages;
@@ -57,16 +58,8 @@ public class LSCommands {
                                     LevelSystem::getMaxExpRequirement, LevelSystem::setMaxExpRequirement))
                             .then(scalarTypeSetting())
 
-                            .then(setting("expOnChat", DoubleArgumentType.doubleArg(), Double.class,
-                                    LevelSystem::getExpOnChat, LevelSystem::setExpOnChat))
-                            .then(setting("expOnMobKill", DoubleArgumentType.doubleArg(), Double.class,
-                                    LevelSystem::getDefaultExpOnMobKill, LevelSystem::setDefaultExpOnMobKill))
-                            .then(setting("expOnPlayerKill", DoubleArgumentType.doubleArg(), Double.class,
-                                    LevelSystem::getExpOnPlayerKill, LevelSystem::setExpOnPlayerKill))
-                            .then(setting("expOnBlockBreak", DoubleArgumentType.doubleArg(), Double.class,
-                                    LevelSystem::getExpOnBlockBreak, LevelSystem::setExpOnBlockBreak))
-                            .then(setting("expOnBlockPlace", DoubleArgumentType.doubleArg(), Double.class,
-                                    LevelSystem::getExpOnBlockPlace, LevelSystem::setExpOnBlockPlace))
+                            // ls set [system] expGain [gain] [exp], e.g. expGain harvest-crop 0.5. 0 gives no exp
+                            .then(expGainSetting())
                             .then(setting("spawnerMobMultiplier", DoubleArgumentType.doubleArg(0), Double.class,
                                     LevelSystem::getSpawnerMobMultiplier, LevelSystem::setSpawnerMobMultiplier))
 
@@ -74,6 +67,8 @@ public class LSCommands {
                                     LevelSystem::doAutoAddPlayers, LevelSystem::setAutoAddPlayers))
                             .then(setting("ignoreCreative", BoolArgumentType.bool(), Boolean.class,
                                     LevelSystem::ignoresCreative, LevelSystem::setIgnoreCreative))
+                            .then(setting("ignorePlacedBlocks", BoolArgumentType.bool(), Boolean.class,
+                                    LevelSystem::ignoresPlacedBlocks, LevelSystem::setIgnorePlacedBlocks))
                             .then(setting("useMilestones", BoolArgumentType.bool(), Boolean.class,
                                     LevelSystem::usingMilestones, LevelSystem::setUsingMilestones))
 
@@ -158,6 +153,35 @@ public class LSCommands {
                             sendChanged(ctx, levelSystem, name, oldValue, newValue);
                             return Command.SINGLE_SUCCESS;
                         }));
+    }
+
+    // One command for every built-in exp gain, the gain is an argument suggested from BuiltInExpGain
+    private LiteralArgumentBuilder<CommandSourceStack> expGainSetting() {
+        return Commands.literal("expGain")
+                .then(Commands.argument("gain", StringArgumentType.word())
+                        .suggests((ctx, builder) -> {
+                            for (BuiltInExpGain gain : BuiltInExpGain.values()) {
+                                builder.suggest(gain.getConfigKey());
+                            }
+                            return builder.buildFuture();
+                        })
+                        .then(Commands.argument("value", DoubleArgumentType.doubleArg())
+                                .executes(ctx -> {
+                                    LevelSystem levelSystem = getLevelSystem(ctx);
+                                    if (levelSystem == null) {
+                                        return Command.SINGLE_SUCCESS;
+                                    }
+                                    BuiltInExpGain gain = BuiltInExpGain.fromConfigKey(StringArgumentType.getString(ctx, "gain"));
+                                    if (gain == null) {
+                                        Messages.send(ctx.getSource().getSender(), "invalid-exp-gain");
+                                        return Command.SINGLE_SUCCESS;
+                                    }
+                                    double oldExp = levelSystem.getBuiltInExp(gain);
+                                    double newExp = DoubleArgumentType.getDouble(ctx, "value");
+                                    levelSystem.setBuiltInExp(gain, newExp);
+                                    sendChanged(ctx, levelSystem, "exp-gain " + gain.getConfigKey(), oldExp, newExp);
+                                    return Command.SINGLE_SUCCESS;
+                                })));
     }
 
     // scalarType needs its own command since it's an enum, and brigadier has no enum argument

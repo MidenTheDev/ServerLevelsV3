@@ -23,7 +23,7 @@ import java.util.Map;
 public class NouveauEnchantingCompatEvents implements Listener {
     private final ServerLevels plugin = ServerLevels.getPlugin(ServerLevels.class);
 
-    // The exp settings for one level system, parsed from nouveauenchanting.yml
+    // The exp settings for one level system, parsed from its exp-gain.nouveauenchanting section
     private record SystemEnchantExp(double defaultExp, Map<Enchantment, Map<Integer, Double>> enchantmentExp) {
         double getExp(Enchantment enchantment, int level) {
             Map<Integer, Double> levels = enchantmentExp.get(enchantment);
@@ -41,7 +41,7 @@ public class NouveauEnchantingCompatEvents implements Listener {
     }
 
     public void reloadConfig() {
-        // The nouveauenchanting section of each system file, keyed by system name
+        // The exp-gain.nouveauenchanting section of each system file, keyed by system name
         YamlConfiguration neConf = plugin.getCompatConf(SystemConfigs.NOUVEAUENCHANTING);
         final Registry<Enchantment> enchantmentRegistry = RegistryAccess
                 .registryAccess()
@@ -49,7 +49,8 @@ public class NouveauEnchantingCompatEvents implements Listener {
 
         Map<String, SystemEnchantExp> parsed = new HashMap<>();
         for (String systemName : neConf.getKeys(false)) {
-            double defaultExp = neConf.getDouble(systemName+".exp-gain.on-enchant");
+            // Left out means no exp
+            double defaultExp = neConf.getDouble(systemName+".enchant");
             Map<Enchantment, Map<Integer, Double>> enchantmentExp = new HashMap<>();
 
             ConfigurationSection enchantments = neConf.getConfigurationSection(systemName+".enchantments");
@@ -62,7 +63,7 @@ public class NouveauEnchantingCompatEvents implements Listener {
                         // Invalid characters in the name, handled below
                     }
                     if (enchantment == null) {
-                        plugin.getLogger().warning("Unknown enchantment '" + enchantKey + "' in nouveauenchanting.yml at " + systemName + ".enchantments, skipping it");
+                        plugin.getLogger().warning("Unknown enchantment '" + enchantKey + "' in systems/" + systemName + ".yml at exp-gain.nouveauenchanting.enchantments, skipping it");
                         continue;
                     }
 
@@ -76,7 +77,7 @@ public class NouveauEnchantingCompatEvents implements Listener {
                         try {
                             levelExp.putIfAbsent(Integer.parseInt(levelKey), levels.getDouble(levelKey));
                         } catch (NumberFormatException e) {
-                            plugin.getLogger().warning("Invalid enchantment level '" + levelKey + "' in nouveauenchanting.yml at " + systemName + ".enchantments." + enchantKey + ", skipping it");
+                            plugin.getLogger().warning("Invalid enchantment level '" + levelKey + "' in systems/" + systemName + ".yml at exp-gain.nouveauenchanting.enchantments." + enchantKey + ", skipping it");
                         }
                     }
                 }

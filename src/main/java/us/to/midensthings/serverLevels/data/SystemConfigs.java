@@ -5,6 +5,7 @@ import org.bukkit.Bukkit;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
 import us.to.midensthings.serverLevels.ServerLevels;
+import us.to.midensthings.serverLevels.systems.BuiltInExpGain;
 import us.to.midensthings.serverLevels.systems.LevelSystem;
 
 import java.io.File;
@@ -29,6 +30,11 @@ public final class SystemConfigs {
     public static final String PROJECTKORRA = "projectkorra";
     public static final String MYTHICMOBS = "mythicmobs";
     public static final String NOUVEAUENCHANTING = "nouveauenchanting";
+    // The section holding every kind of exp gain: built-in, then one sub section per compatibility
+    public static final String EXP_GAIN = "exp-gain";
+    public static final String BUILT_IN = "built-in";
+    // Compatibility sections, read from exp-gain.<name>
+    private static final List<String> COMPAT_SECTIONS = List.of(PROJECTKORRA, MYTHICMOBS, NOUVEAUENCHANTING);
 
     // Sections of a system file that aren't the system's own settings, and the old file each one came from
     private static final Map<String, String> SECTION_OLD_FILES = new LinkedHashMap<>();
@@ -42,7 +48,7 @@ public final class SystemConfigs {
     }
     private static final String OLD_LEVELSYSTEMS_FILE = "levelsystems.yml";
     // Level systems created with a fresh install
-    private static final List<String> DEFAULT_SYSTEMS = List.of("default", "mining");
+    private static final List<String> DEFAULT_SYSTEMS = List.of("default", "mining", "farming", "artisan", "explorer");
 
     /***
      * Every system file, and combined views of them keyed by system name
@@ -106,12 +112,19 @@ public final class SystemConfigs {
         files.forEach((system, file) -> {
             ConfigurationSection settings = levelSystems.createSection(system);
             for (String key : file.getKeys(false)) {
-                if (SECTION_OLD_FILES.containsKey(key)) {
+                if (SECTION_OLD_FILES.containsKey(key) && !COMPAT_SECTIONS.contains(key)) {
                     if (file.isConfigurationSection(key)) {
                         copy(file.getConfigurationSection(key), sections.get(key).createSection(system));
                     }
                 } else {
                     copyValue(file, key, settings);
+                }
+            }
+            // Compatibility settings live in exp-gain.<compat>
+            for (String compat : COMPAT_SECTIONS) {
+                ConfigurationSection compatSection = file.getConfigurationSection(EXP_GAIN + "." + compat);
+                if (compatSection != null) {
+                    copy(compatSection, sections.get(compat).createSection(system));
                 }
             }
         });
@@ -194,10 +207,187 @@ public final class SystemConfigs {
         changed |= upgradeBlocks(plugin, system, file);
         changed |= upgradeMessageToggles(plugin, system, file);
         changed |= upgradeExpMultiplier(plugin, system, file);
+        changed |= upgradeExpGain(plugin, system, file);
+        changed |= upgradeIgnorePlacedBlocks(plugin, system, file);
         if (upgradeBoosterMessages) {
             changed |= upgradeBoosterMessages(plugin, system, file);
         }
         return changed;
+    }
+
+    // Old built-in exp-gain keys and their new names in exp-gain.built-in
+    private static final Map<String, String> OLD_BUILT_IN_KEYS = Map.of(
+            "on-chat", "chat",
+            "on-mobkill", "kill",
+            "on-playerkill", "player-kill",
+            "on-blockbreak", "block-break",
+            "on-blockplace", "block-place");
+    // Old ProjectKorra exp keys and their new names, matching the built-in kill and player-kill
+    private static final Map<String, String> OLD_PROJECTKORRA_KEYS = Map.of(
+            "use", "use",
+            "kill-mob", "kill",
+            "kill-player", "player-kill",
+            "damage-mob", "damage",
+            "damage-player", "player-damage");
+
+    // The built-in exp gains moved from exp-gain.on-chat etc. to exp-gain.built-in.chat etc., and each compatibility's
+    // section moved into exp-gain with the same layout: its own exp gains first, then per mob/ability/enchantment lists
+    private static boolean upgradeExpGain(ServerLevels plugin, String system, YamlConfiguration file) {
+        boolean changed = false;
+
+        // Built-in gains, old names or new names written straight into exp-gain
+        ConfigurationSection expGain = file.getConfigurationSection(EXP_GAIN);
+        if (expGain != null) {
+            for (String key : expGain.getKeys(false)) {
+                if (expGain.isConfigurationSection(key)) {
+                    continue;
+                }
+                String newKey = OLD_BUILT_IN_KEYS.get(key);
+                if (newKey == null && BuiltInExpGain.fromConfigKey(key) != null) {
+                    newKey = key;
+                }
+                if (newKey == null) {
+                    continue;
+                }
+                String path = BUILT_IN + "." + newKey;
+                if (!expGain.contains(path)) {
+                    expGain.set(path, expGain.get(key));
+                }
+                expGain.set(key, null);
+                changed = true;
+            }
+        }
+
+        // projectkorra: defaults are now the section's own keys, and every exp key uses the built-in names
+        ConfigurationSection pk = file.getConfigurationSection(PROJECTKORRA);
+        if (pk != null) {
+            YamlConfiguration upgraded = new YamlConfiguration();
+            ConfigurationSection defaults = pk.getConfigurationSection("defaults");
+            if (defaults != null) {
+                renameKeys(defaults, upgraded, OLD_PROJECTKORRA_KEYS);
+            }
+            for (String group : List.of("elements", "abilities")) {
+                ConfigurationSection entries = pk.getConfigurationSection(group);
+                if (entries == null) {
+                    continue;
+                }
+                ConfigurationSection newEntries = upgraded.createSection(group);
+                for (String entry : entries.getKeys(false)) {
+                    ConfigurationSection settings = entries.getConfigurationSection(entry);
+                    if (settings != null) {
+                        renameKeys(settings, newEntries.createSection(entry), OLD_PROJECTKORRA_KEYS);
+                    }
+                }
+            }
+            for (String key : pk.getKeys(false)) {
+                if (!key.equals("defaults") && !upgraded.contains(key)) {
+                    copyValue(pk, key, upgraded);
+                }
+            }
+            moveIntoExpGain(file, PROJECTKORRA, upgraded, List.of(
+                    "Only used when ProjectKorra is installed. Exp for each ability comes from abilities, then its element (or",
+                    "sub-element) in elements, then the values here. Each can set: use, kill, player-kill, damage, player-damage.",
+                    "mobs gives extra exp for bending specific mobs"));
+            changed = true;
+        }
+
+        // mythicmobs: on-mobkill is now kill, like the built-in gain
+        ConfigurationSection mm = file.getConfigurationSection(MYTHICMOBS);
+        if (mm != null) {
+            YamlConfiguration upgraded = new YamlConfiguration();
+            for (String key : mm.getKeys(false)) {
+                copyValue(mm, key, upgraded);
+            }
+            if (upgraded.contains("on-mobkill")) {
+                upgraded.set("kill", upgraded.get("on-mobkill"));
+                upgraded.set("on-mobkill", null);
+            }
+            moveIntoExpGain(file, MYTHICMOBS, upgraded, List.of(
+                    "Only used when MythicMobs is installed. kill is the exp for any mythic mob, mobs sets it for specific ones"));
+            changed = true;
+        }
+
+        // nouveauenchanting: exp-gain.on-enchant is now enchant
+        ConfigurationSection ne = file.getConfigurationSection(NOUVEAUENCHANTING);
+        if (ne != null) {
+            YamlConfiguration upgraded = new YamlConfiguration();
+            if (ne.contains("exp-gain.on-enchant")) {
+                upgraded.set("enchant", ne.get("exp-gain.on-enchant"));
+            }
+            for (String key : ne.getKeys(false)) {
+                if (!key.equals("exp-gain")) {
+                    copyValue(ne, key, upgraded);
+                }
+            }
+            moveIntoExpGain(file, NOUVEAUENCHANTING, upgraded, List.of(
+                    "Only used when NouveauEnchanting is installed. enchant is the exp for any enchantment, enchantments sets it",
+                    "for specific enchantments and levels"));
+            changed = true;
+        }
+
+        if (changed) {
+            plugin.getLogger().info("Updated the exp-gain section of " + SYSTEMS_FOLDER + "/" + system + ".yml to the new layout."
+                    + " Exp gains left out of a system now give no exp");
+        }
+        return changed;
+    }
+
+    // ignore-placed-blocks is on when it's left out, so adding it changes nothing. It's written into older files so server
+    // owners can see the option and turn it off, right after ignore-creative like in a new file
+    private static boolean upgradeIgnorePlacedBlocks(ServerLevels plugin, String system, YamlConfiguration file) {
+        if (file.contains("ignore-placed-blocks")) {
+            return false;
+        }
+        insertAfter(file, "ignore-creative", "ignore-placed-blocks", true, List.of(
+                "Blocks placed by players give no block-break or harvest-crop exp, so players can't place and break the same block over and",
+                "over. Cobblestone, stone, obsidian and basalt made by lava and water count as placed, so generators don't give exp either.",
+                "Plants that grow or spread on their own count as natural once they grow"));
+        plugin.getLogger().info("Added ignore-placed-blocks: true to " + SYSTEMS_FOLDER + "/" + system
+                + ".yml. Blocks placed by players no longer give exp in this system, set it to false to change that");
+        return true;
+    }
+
+    // Adds a top level key right after another one (or at the end if that one is missing), keeping every other key's
+    // order and comments. Bukkit can only add keys at the end, so the keys after it are taken out and added back
+    private static void insertAfter(YamlConfiguration file, String afterKey, String key, Object value, List<String> comments) {
+        List<String> keys = new ArrayList<>(file.getKeys(false));
+        int index = keys.indexOf(afterKey);
+        YamlConfiguration rest = new YamlConfiguration();
+        if (index >= 0) {
+            for (String later : keys.subList(index + 1, keys.size())) {
+                copyValue(file, later, rest);
+                file.set(later, null);
+            }
+        }
+        file.set(key, value);
+        file.setComments(key, comments);
+        for (String later : rest.getKeys(false)) {
+            copyValue(rest, later, file);
+        }
+    }
+
+    // Copies a section's values, renaming the keys in renames and keeping the rest
+    private static void renameKeys(ConfigurationSection from, ConfigurationSection to, Map<String, String> renames) {
+        for (String key : from.getKeys(false)) {
+            String newKey = renames.getOrDefault(key, key);
+            if (from.isConfigurationSection(key)) {
+                copy(from.getConfigurationSection(key), to.createSection(newKey));
+            } else {
+                to.set(newKey, from.get(key));
+            }
+        }
+    }
+
+    // Replaces the top level compatibility section with exp-gain.<compat>. Anything already in exp-gain.<compat> wins
+    private static void moveIntoExpGain(YamlConfiguration file, String compat, ConfigurationSection upgraded, List<String> comments) {
+        String path = EXP_GAIN + "." + compat;
+        ConfigurationSection existing = file.getConfigurationSection(path);
+        if (existing != null) {
+            copy(existing, upgraded);
+        }
+        file.set(compat, null);
+        copy(upgraded, file.createSection(path));
+        file.setComments(path, comments);
     }
 
     // exp-gain-multiplier was added to the player's own multiplier, so 0 meant normal exp. exp-multiplier multiplies instead,

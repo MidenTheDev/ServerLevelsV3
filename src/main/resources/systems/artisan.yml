@@ -1,0 +1,55 @@
+# Settings for the "artisan" level system, an example of crafting skills: smelting, enchanting and trading.
+# See default.yml for what every setting does
+
+enabled: true
+# Players join this system with /sl addSystem
+auto-add-players: false
+max-level: 50
+exp-multiplier: 1.0
+ignore-creative: true
+ignore-placed-blocks: true
+disabled-worlds: []
+
+levelup-message: '<aqua>Your artisan level is now %level%!</aqua>'
+exp-gain-message: "<dark_aqua>+%exp% artisan exp</dark_aqua>"
+
+# Everything left out gives no exp in this system
+exp-gain:
+  built-in:
+    # Per item taken out of a furnace, smoker or blast furnace
+    smelt: 0.05
+    # Each time an item is enchanted at an enchanting table
+    enchant: 1.0
+    # Per trade with a villager or wandering trader
+    trade: 0.4
+    # Per point of vanilla exp picked up from exp orbs, so the vanilla exp bar also feeds this system
+    vanilla-exp: 0.02
+
+spawner-mobs:
+  exp-multiplier: 1.0
+
+# Trading the same item over and over gives less exp, see the rate-limiter in config.yml
+rate-limiter:
+  sources:
+    trading: true
+    smelting: false
+
+exp-requirements:
+  exp-scalar-type: EXPONENTIAL
+  base-exp-req: 10.0
+  exp-req-multiplier: 1.08
+  # Stops the exponential curve getting out of hand at high levels
+  max-exp-req: 500.0
+
+use-milestones: true
+milestones:
+  10:
+    commands:
+      - 'give %player% experience_bottle 16'
+    messages:
+      - '<aqua>Artisan level 10! Here are some bottles o'' enchanting.</aqua>'
+  25:
+    commands:
+      - 'give %player% emerald 32'
+    messages:
+      - '<aqua>Artisan level 25! The villagers will be glad to see these emeralds.</aqua>'

@@ -1,0 +1,52 @@
+# Settings for the "explorer" level system, an example of progressing by exploring: advancements, fishing and taming.
+# See default.yml for what every setting does
+
+enabled: true
+# Players join this system with /sl addSystem
+auto-add-players: false
+max-level: 30
+exp-multiplier: 1.0
+ignore-creative: true
+ignore-placed-blocks: true
+disabled-worlds: []
+
+levelup-message: '<green>Your explorer level is now %level%!</green>'
+exp-gain-message: "<dark_green>+%exp% explorer exp</dark_green>"
+
+# Everything left out gives no exp in this system
+exp-gain:
+  built-in:
+    # Completing an advancement, the main way to level this system. Recipe unlocks don't count
+    advancement: 5.0
+    # Catching anything with a fishing rod
+    fish: 0.5
+    tame: 2.0
+
+spawner-mobs:
+  exp-multiplier: 1.0
+
+# Fishing in the same spot for hours gives less exp, see the rate-limiter in config.yml. Fishing repeats are counted per
+# thing caught, so a longer window stops AFK fish farms
+rate-limiter:
+  window: 5m
+  sources:
+    fishing: true
+
+exp-requirements:
+  exp-scalar-type: LINEAR
+  base-exp-req: 15.0
+  exp-req-multiplier: 0.25
+  max-exp-req: 0.0
+
+use-milestones: true
+milestones:
+  5:
+    commands:
+      - 'give %player% map 1'
+    messages:
+      - '<green>Explorer level 5! Here''s a map for your travels.</green>'
+  every-10:
+    commands:
+      - 'give %player% ender_pearl 4'
+    messages:
+      - '<green>Explorer level %level%! A few ender pearls for getting around.</green>'

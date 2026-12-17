@@ -42,7 +42,7 @@ The plugin also supports the following plugins to add new ways to gain exp, new 
 |EliteMobs|❌ (planned)|
 
 ## 📁 Setup:
-Every level system gets its own configuration file located in plugins/ServerLevels/systems. Creating a new file in this directory creates a new System. By default, the plugin comes with 2 systems, default and mining. These show examples of how you can customize the exp gains, multipliers, messaging, and so on.
+Every level system gets its own configuration file located in plugins/ServerLevels/systems. Creating a new file in this directory creates a new System. By default, the plugin comes with 5 systems: default, mining, farming, artisan and explorer. These show examples of how you can customize the exp gains, multipliers, messaging, and so on. Farming shows harvesting, breeding, taming and shearing; artisan shows smelting, enchanting, trading and vanilla exp; explorer shows advancements, fishing and taming.
 
 If messing with files isn't your thing, you can also manage your level systems in-game using the /ls commands. Doing /ls create will allow you to create a new system, /ls set changes the individual settings, and /ls save saves the edited system. Some complex pieces of each system may require you to make manual edits to the files, though.
 

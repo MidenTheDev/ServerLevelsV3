@@ -4,6 +4,7 @@ import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.FileConfiguration;
 import us.to.midensthings.serverLevels.ServerLevels;
 import us.to.midensthings.serverLevels.systems.LevelSystem;
+import us.to.midensthings.serverLevels.data.ExpRateLimiter;
 import us.to.midensthings.serverLevels.data.SystemConfigs;
 
 import java.util.ArrayList;
@@ -29,7 +30,8 @@ public final class ConfigUpdater {
             new Migration("2.3", config -> {}),
             new Migration("2.4", ConfigUpdater::addDatabaseOptions),
             new Migration("2.5", ConfigUpdater::addBoosterMessages),
-            new Migration("2.6", ConfigUpdater::moveCommentsAboveKeys)
+            new Migration("2.6", ConfigUpdater::moveCommentsAboveKeys),
+            new Migration("2.7", ConfigUpdater::addRateLimiterSources)
     );
 
     private ConfigUpdater() {}
@@ -223,6 +225,24 @@ public final class ConfigUpdater {
                 config.setComments(path, defaults.getComments(path));
                 config.setInlineComments(path, defaults.getInlineComments(path));
             }
+        }
+    }
+
+    // 2.7: rate limiter sources for harvesting and the new built-in exp gains
+    private static void addRateLimiterSources(FileConfiguration config) {
+        ConfigurationSection sources = config.getConfigurationSection("rate-limiter.sources");
+        if (sources == null) {
+            // Every source uses its default when the section is missing
+            return;
+        }
+        for (ExpRateLimiter.Source source : ExpRateLimiter.Source.values()) {
+            if (!sources.contains(source.getConfigKey(), true)) {
+                sources.set(source.getConfigKey(), source.isLimitedByDefault());
+            }
+        }
+        // The comment now mentions harvest-crop
+        if (config.getDefaults() instanceof FileConfiguration defaults) {
+            config.setComments("rate-limiter.sources", defaults.getComments("rate-limiter.sources"));
         }
     }
 

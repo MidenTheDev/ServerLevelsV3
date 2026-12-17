@@ -23,6 +23,7 @@ import us.to.midensthings.serverLevels.data.SystemConfigs;
 import us.to.midensthings.serverLevels.data.DatabaseManager;
 import us.to.midensthings.serverLevels.data.LevelSystemRegistry;
 import us.to.midensthings.serverLevels.data.PlayerLoader;
+import us.to.midensthings.serverLevels.data.PlacedBlockTracker;
 import us.to.midensthings.serverLevels.systems.LevelSystem;
 import us.to.midensthings.serverLevels.data.Registries;
 import us.to.midensthings.serverLevels.events.ExpGainBuiltin;
@@ -69,6 +70,7 @@ public final class ServerLevels extends JavaPlugin {
     private DatabaseManager databaseManager;
     private BoosterManager boosterManager;
     private ExpRateLimiter expRateLimiter;
+    private PlacedBlockTracker placedBlockTracker;
     private PluginManager pm;
     private UpdateTracker updateTracker;
 
@@ -192,6 +194,9 @@ public final class ServerLevels extends JavaPlugin {
     }
 
     private void registerEvents() {
+        // Remembers player placed blocks, so they don't give exp in systems with ignore-placed-blocks on
+        placedBlockTracker = new PlacedBlockTracker();
+        pm.registerEvents(placedBlockTracker, this);
         pm.registerEvents(new PlayerJoin(), this);
         pm.registerEvents(new ExpGainBuiltin(), this);
         pm.registerEvents(new PlayerLeave(), this);
@@ -415,6 +420,13 @@ public final class ServerLevels extends JavaPlugin {
     public YamlConfiguration getMobsConf() {return mobsConf;}
 
     public YamlConfiguration getBlocksConf() {return blocksConf;}
+
+    /***
+     * @return the tracker of blocks placed by players. Its methods must be called on the thread that owns the block
+     */
+    public PlacedBlockTracker getPlacedBlockTracker() {
+        return placedBlockTracker;
+    }
 
     public ExpRateLimiter getExpRateLimiter() {
         return expRateLimiter;

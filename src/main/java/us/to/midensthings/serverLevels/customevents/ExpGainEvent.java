@@ -6,7 +6,8 @@ import us.to.midensthings.serverLevels.systems.LeveledPlayer;
 
 /***
  * Called after a player gains exp in a level system, once multipliers and boosters have been applied.
- * Always called on the main thread. Any level ups from the gain have already happened by the time this is called.
+ * Called on the thread that owns the player (the main thread on Paper, the player's region thread on Folia), or the
+ * global region thread for offline players. Any level ups from the gain have already happened by the time this is called.
  */
 public class ExpGainEvent extends Event {
 

@@ -56,11 +56,11 @@ public class LevelSystem {
     private volatile double maxExpRequirement;
 
     // Exp gain on event
-    private volatile double expOnChat;
-    private volatile double expOnMobKill;
-    private volatile double expOnPlayerKill;
-    private volatile double expOnBlockBreak;
-    private volatile double expOnBlockPlace;
+    // Exp for each built-in gain, from exp-gain.built-in. Gains left out give no exp. Replaced, never changed in place,
+    // so other threads always see a whole map
+    private volatile Map<BuiltInExpGain, Double> builtInExp = new EnumMap<>(BuiltInExpGain.class);
+    // Whether blocks placed by players give no block-break or harvest exp, see PlacedBlockTracker
+    private volatile boolean ignorePlacedBlocks = true;
 
     private volatile boolean autoAddPlayers;
     private volatile String expGainMsg;
@@ -92,6 +92,7 @@ public class LevelSystem {
     private volatile Map<Material, Double> blockBreakExp;
     private volatile Map<Material, Double> blockBreakSilkExp;
     private volatile Map<Material, Double> blockPlaceExp;
+    private volatile Map<Material, Double> harvestExp;
     // Exp for ItemsAdder and CraftEngine blocks, by id like "itemsadder:namespace:id"
     private volatile Map<String, Double> customBlockBreakExp;
     private volatile Map<String, Double> customBlockBreakSilkExp;
@@ -125,6 +126,7 @@ public class LevelSystem {
         blockBreakExp = new EnumMap<>(Material.class);
         blockBreakSilkExp = new EnumMap<>(Material.class);
         blockPlaceExp = new EnumMap<>(Material.class);
+        harvestExp = new EnumMap<>(Material.class);
         customBlockBreakExp = new HashMap<>();
         customBlockBreakSilkExp = new HashMap<>();
         customBlockPlaceExp = new HashMap<>();
@@ -176,11 +178,22 @@ public class LevelSystem {
         disabledWorlds = new HashSet<>();
         levelSystemConf.getStringList(systemName+".disabled-worlds").forEach(world -> disabledWorlds.add(world.toLowerCase(Locale.ROOT)));
 
-        expOnChat = levelSystemConf.getDouble(systemName+".exp-gain.on-chat");
-        expOnMobKill = levelSystemConf.getDouble(systemName+".exp-gain.on-mobkill");
-        expOnPlayerKill = levelSystemConf.getDouble(systemName+".exp-gain.on-playerkill");
-        expOnBlockBreak = levelSystemConf.getDouble(systemName+".exp-gain.on-blockbreak");
-        expOnBlockPlace = levelSystemConf.getDouble(systemName+".exp-gain.on-blockplace");
+        // A gain left out of exp-gain.built-in gives no exp
+        Map<BuiltInExpGain, Double> gains = new EnumMap<>(BuiltInExpGain.class);
+        ConfigurationSection builtIn = levelSystemConf.getConfigurationSection(systemName + ".exp-gain.built-in");
+        if (builtIn != null) {
+            for (String key : builtIn.getKeys(false)) {
+                BuiltInExpGain gain = BuiltInExpGain.fromConfigKey(key);
+                if (gain == null) {
+                    plugin.getLogger().warning("Unknown exp gain '" + key + "' in systems/" + systemName + ".yml at exp-gain.built-in, skipping it. Options: "
+                            + Arrays.toString(BuiltInExpGain.values()));
+                    continue;
+                }
+                gains.put(gain, builtIn.getDouble(key));
+            }
+        }
+        builtInExp = gains;
+        ignorePlacedBlocks = levelSystemConf.getBoolean(systemName + ".ignore-placed-blocks", true);
 
         baseExpRequirement = levelSystemConf.getDouble(systemName+".exp-requirements.base-exp-req");
         expRequirementMultiplier = levelSystemConf.getDouble(systemName+".exp-requirements.exp-req-multiplier");
@@ -203,6 +216,7 @@ public class LevelSystem {
         blockBreakExp = loadExpOverrides(plugin.getBlocksConf(), systemName+".break", Material.class, Tag.REGISTRY_BLOCKS, fileName);
         blockBreakSilkExp = loadExpOverrides(plugin.getBlocksConf(), systemName+".break-silk-touch", Material.class, Tag.REGISTRY_BLOCKS, fileName);
         blockPlaceExp = loadExpOverrides(plugin.getBlocksConf(), systemName+".place", Material.class, Tag.REGISTRY_BLOCKS, fileName);
+        harvestExp = loadExpOverrides(plugin.getBlocksConf(), systemName+".harvest", Material.class, Tag.REGISTRY_BLOCKS, fileName);
         customBlockBreakExp = loadCustomBlockExp(plugin.getBlocksConf(), systemName+".break");
         customBlockBreakSilkExp = loadCustomBlockExp(plugin.getBlocksConf(), systemName+".break-silk-touch");
         customBlockPlaceExp = loadCustomBlockExp(plugin.getBlocksConf(), systemName+".place");
@@ -311,14 +325,16 @@ public class LevelSystem {
         file.set("max-level",maxLevel);
         file.set("exp-multiplier",expMultiplier);
         file.set("ignore-creative",ignoreCreative);
+        file.set("ignore-placed-blocks", ignorePlacedBlocks);
         file.set("disabled-worlds", disabledWorlds.isEmpty() ? null : new ArrayList<>(disabledWorlds));
 
-        file.set("exp-gain.on-chat",expOnChat);
-        file.set("exp-gain.on-mobkill",expOnMobKill);
+        // Only gains that give exp are written, left out means no exp. Compatibility sections in exp-gain are kept
+        Map<BuiltInExpGain, Double> gains = builtInExp;
+        for (BuiltInExpGain gain : BuiltInExpGain.values()) {
+            Double exp = gains.get(gain);
+            file.set("exp-gain.built-in." + gain.getConfigKey(), exp == null || exp == 0 ? null : exp);
+        }
         file.set("spawner-mobs.exp-multiplier",spawnerMobMultiplier);
-        file.set("exp-gain.on-playerkill",expOnPlayerKill);
-        file.set("exp-gain.on-blockbreak",expOnBlockBreak);
-        file.set("exp-gain.on-blockplace",expOnBlockPlace);
 
         file.set("exp-requirements.base-exp-req",baseExpRequirement);
         file.set("exp-requirements.exp-req-multiplier",expRequirementMultiplier);
@@ -747,40 +763,68 @@ public class LevelSystem {
         rebuildExpRequirementTable();
     }
 
+    /***
+     * @return the exp for the built-in gain in this system, 0 if the system doesn't give exp for it
+     */
+    public double getBuiltInExp(BuiltInExpGain gain) {
+        return builtInExp.getOrDefault(gain, 0.0);
+    }
+
+    /***
+     * Sets the exp for the built-in gain in this system, 0 to give none
+     */
+    public synchronized void setBuiltInExp(BuiltInExpGain gain, double exp) {
+        Map<BuiltInExpGain, Double> gains = new EnumMap<>(BuiltInExpGain.class);
+        gains.putAll(builtInExp);
+        gains.put(gain, exp);
+        builtInExp = gains;
+    }
+
+    /***
+     * @return whether blocks placed by players give no block-break or harvest exp in this system
+     */
+    public boolean ignoresPlacedBlocks() {
+        return ignorePlacedBlocks;
+    }
+
+    public void setIgnorePlacedBlocks(boolean ignorePlacedBlocks) {
+        this.ignorePlacedBlocks = ignorePlacedBlocks;
+    }
+
     public double getExpOnChat() {
-        return expOnChat;
+        return getBuiltInExp(BuiltInExpGain.CHAT);
     }
 
     public void setExpOnChat(double expOnChat) {
-        this.expOnChat = expOnChat;
+        setBuiltInExp(BuiltInExpGain.CHAT, expOnChat);
     }
 
     public double getDefaultExpOnMobKill() {
-        return expOnMobKill;
+        return getBuiltInExp(BuiltInExpGain.KILL);
     }
 
     public void setDefaultExpOnMobKill(double expOnMobKill) {
-        this.expOnMobKill = expOnMobKill;
+        setBuiltInExp(BuiltInExpGain.KILL, expOnMobKill);
     }
 
     public double getExpOnPlayerKill() {
-        return expOnPlayerKill;
+        return getBuiltInExp(BuiltInExpGain.PLAYER_KILL);
     }
 
     public void setExpOnPlayerKill(double expOnPlayerKill) {
-        this.expOnPlayerKill = expOnPlayerKill;
+        setBuiltInExp(BuiltInExpGain.PLAYER_KILL, expOnPlayerKill);
     }
 
     public double getExpOnBlockBreak() {
-        return expOnBlockBreak;
+        return getBuiltInExp(BuiltInExpGain.BLOCK_BREAK);
     }
 
     public void setExpOnBlockBreak(double expOnBlockBreak) {
-        this.expOnBlockBreak = expOnBlockBreak;
+        setBuiltInExp(BuiltInExpGain.BLOCK_BREAK, expOnBlockBreak);
     }
 
     public double getExpOnBlockPlace() {
-        return expOnBlockPlace;
+        return getBuiltInExp(BuiltInExpGain.BLOCK_PLACE);
     }
 
     /***
@@ -810,7 +854,7 @@ public class LevelSystem {
     }
 
     public double getMobKillExp(EntityType entityType) {
-        return mobKillExp.getOrDefault(entityType, expOnMobKill);
+        return mobKillExp.getOrDefault(entityType, getDefaultExpOnMobKill());
     }
 
     /***
@@ -821,14 +865,14 @@ public class LevelSystem {
         if (silkTouch && blockBreakSilkExp.containsKey(block)) {
             return blockBreakSilkExp.get(block);
         }
-        return blockBreakExp.getOrDefault(block, expOnBlockBreak);
+        return blockBreakExp.getOrDefault(block, getExpOnBlockBreak());
     }
 
     /***
      * @return the exp for placing this block from the blocks section, or the system's default block place exp
      */
     public double getBlockPlaceExp(Material block) {
-        return blockPlaceExp.getOrDefault(block, expOnBlockPlace);
+        return blockPlaceExp.getOrDefault(block, getExpOnBlockPlace());
     }
 
     /***
@@ -841,7 +885,7 @@ public class LevelSystem {
         if (silkTouch && customBlockBreakSilkExp.containsKey(id)) {
             return customBlockBreakSilkExp.get(id);
         }
-        return customBlockBreakExp.getOrDefault(id, expOnBlockBreak);
+        return customBlockBreakExp.getOrDefault(id, getExpOnBlockBreak());
     }
 
     /***
@@ -849,11 +893,18 @@ public class LevelSystem {
      * @return the exp for placing this custom block, or the system's default block place exp
      */
     public double getCustomBlockPlaceExp(String customBlockId) {
-        return customBlockPlaceExp.getOrDefault(customBlockId.toLowerCase(Locale.ROOT), expOnBlockPlace);
+        return customBlockPlaceExp.getOrDefault(customBlockId.toLowerCase(Locale.ROOT), getExpOnBlockPlace());
     }
 
     public void setExpOnBlockPlace(double expOnBlockPlace) {
-        this.expOnBlockPlace = expOnBlockPlace;
+        setBuiltInExp(BuiltInExpGain.BLOCK_PLACE, expOnBlockPlace);
+    }
+
+    /***
+     * @return the exp for harvesting this crop or grown plant from the blocks.harvest section, or the system's harvest-crop exp
+     */
+    public double getHarvestExp(Material block) {
+        return harvestExp.getOrDefault(block, getBuiltInExp(BuiltInExpGain.HARVEST_CROP));
     }
 
     public PlayerCache getPlayerCache() {

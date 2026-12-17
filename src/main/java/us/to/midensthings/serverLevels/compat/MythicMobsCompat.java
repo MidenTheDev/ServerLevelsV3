@@ -18,7 +18,7 @@ public class MythicMobsCompat {
     }
 
     public void reloadConfig() {
-        // The mythicmobs section of each system file, keyed by system name
+        // The exp-gain.mythicmobs section of each system file, keyed by system name
         mmConf = plugin.getCompatConf(SystemConfigs.MYTHICMOBS);
     }
 
