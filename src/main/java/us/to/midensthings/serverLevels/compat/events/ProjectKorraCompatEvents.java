@@ -10,6 +10,7 @@ import org.bukkit.entity.Entity;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import us.to.midensthings.serverLevels.ServerLevels;
 import us.to.midensthings.serverLevels.data.SystemConfigs;
@@ -74,7 +75,8 @@ public class ProjectKorraCompatEvents implements Listener {
     }
 
     // Entity damaged by bending
-    @EventHandler
+    // Cancellable, e.g. by region protection, so only give exp for damage that actually happened
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void entityDamagedByBending(AbilityDamageEntityEvent event) {
 
         // Only real mobs and players give exp. Armor stands count as living entities, so checking for LivingEntity isn't enough

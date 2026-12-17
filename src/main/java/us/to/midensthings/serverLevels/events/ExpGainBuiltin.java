@@ -6,6 +6,7 @@ import org.bukkit.Material;
 import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
@@ -21,10 +22,15 @@ import us.to.midensthings.serverLevels.compat.MythicMobsCompat;
 import us.to.midensthings.serverLevels.systems.LevelSystem;
 import us.to.midensthings.serverLevels.systems.LeveledPlayer;
 
+/***
+ * Gives exp for the built-in sources. Every handler runs at MONITOR and ignores cancelled events, so actions another plugin
+ * blocked (WorldGuard regions, land claims, muted chat, cancelled deaths) don't give exp. MONITOR runs after every other
+ * priority, so it sees the final cancelled state. These handlers only read the event, never change it.
+ */
 public class ExpGainBuiltin implements Listener {
     private final ServerLevels plugin = ServerLevels.getPlugin(ServerLevels.class);
 
-    @EventHandler
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onChat(AsyncChatEvent event) {
         Player p = event.getPlayer();
         // Chat events are async. Level ups run milestone commands and touch player data, so handle them on the player's thread
@@ -39,7 +45,7 @@ public class ExpGainBuiltin implements Listener {
         });
     }
 
-    @EventHandler
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onMobKill(EntityDeathEvent event) {
         if (event.getEntity().getKiller() == null) {
             return;
@@ -119,7 +125,7 @@ public class ExpGainBuiltin implements Listener {
 
 
 
-    @EventHandler
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onBlockBreak(BlockBreakEvent event) {
         Player p = event.getPlayer();
         // Check if player was using silk touch or not
@@ -136,7 +142,7 @@ public class ExpGainBuiltin implements Listener {
         });
     }
 
-    @EventHandler
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onBlockPlace(BlockPlaceEvent event) {
         Player p = event.getPlayer();
         Block block = event.getBlock();
