@@ -66,16 +66,37 @@ public class UpdateTracker {
     }
 
     // ignore suffixes, check only numeric parts. Also used by ConfigUpdater to compare config versions
+    // A pre-release (anything after a '-', like 1.2.0-Snapshot-1 or 1.2.0-RC1) is older than the release it leads up to,
+    // so a server on 1.2.0-Snapshot-1 is told about 1.2.0
     static boolean isNewer(String latest, String current) {
-        String[] latestParts = latest.split("[^0-9]+");
-        String[] currentParts = current.split("[^0-9]+");
-        int length = Math.max(latestParts.length, currentParts.length);
-        for (int i = 0; i < length; i++) {
-            int l = i < latestParts.length ? parse(latestParts[i]) : 0;
-            int c = i < currentParts.length ? parse(currentParts[i]) : 0;
-            if (l != c) return l > c;
+        int latestDash = latest.indexOf('-');
+        int currentDash = current.indexOf('-');
+        String latestCore = latestDash < 0 ? latest : latest.substring(0, latestDash);
+        String currentCore = currentDash < 0 ? current : current.substring(0, currentDash);
+        int coreCompare = compareNumbers(latestCore, currentCore);
+        if (coreCompare != 0) {
+            return coreCompare > 0;
         }
-        return false;
+        if (latestDash < 0 || currentDash < 0) {
+            // Only the one without a suffix can be newer
+            return latestDash < 0 && currentDash >= 0;
+        }
+        // Two pre-releases of the same version, e.g. Snapshot-1 and Snapshot-2
+        return compareNumbers(latest.substring(latestDash), current.substring(currentDash)) > 0;
+    }
+
+    private static int compareNumbers(String a, String b) {
+        String[] aParts = a.split("[^0-9]+");
+        String[] bParts = b.split("[^0-9]+");
+        int length = Math.max(aParts.length, bParts.length);
+        for (int i = 0; i < length; i++) {
+            int x = i < aParts.length ? parse(aParts[i]) : 0;
+            int y = i < bParts.length ? parse(bParts[i]) : 0;
+            if (x != y) {
+                return Integer.compare(x, y);
+            }
+        }
+        return 0;
     }
 
     private static int parse(String part) {

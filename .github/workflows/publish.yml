@@ -80,13 +80,15 @@ jobs:
             exit 0
           fi
 
-          # Snapshots and alphas are alpha versions, betas and release candidates are betas
+          # Snapshots and alphas are alpha versions, release candidates and betas are betas, any case.
+          # Matched as whole words, e.g. 1.2.0-Snapshot-1 or 1.2.0-RC2, so a word that only contains "rc" doesn't count
           TYPE=release
-          if echo "$VERSION" | grep -qiE 'snapshot|alpha'; then
+          if echo "$VERSION" | grep -qiE '(^|[-._])(snapshot|alpha)([-._0-9]|$)'; then
             TYPE=alpha
-          elif echo "$VERSION" | grep -qiE 'beta|rc'; then
+          elif echo "$VERSION" | grep -qiE '(^|[-._])(rc|beta)([-._0-9]|$)'; then
             TYPE=beta
           fi
+          echo "Publishing $VERSION to Modrinth as a $TYPE version"
 
           # The sources and javadoc jars keep the plugin jar's name with a -sources / -javadoc suffix, which is how
           # Modrinth's Maven repository serves them to IDEs
@@ -131,7 +133,7 @@ jobs:
           fi
           # Snapshots, release candidates, alphas and betas are marked as pre-releases
           PRERELEASE=""
-          if echo "$VERSION" | grep -qiE 'snapshot|rc|alpha|beta'; then
+          if echo "$VERSION" | grep -qiE '(^|[-._])(snapshot|rc|alpha|beta)([-._0-9]|$)'; then
             PRERELEASE="--prerelease"
           fi
           gh release create "$GITHUB_REF_NAME" \
