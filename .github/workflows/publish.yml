@@ -80,6 +80,9 @@ jobs:
             exit 0
           fi
 
+          # Creating a version needs the project's ID, not its slug
+          PROJECT_ID=$(curl -sS --fail -A "$USER_AGENT" -H "Authorization: $MODRINTH_TOKEN" "$API/project/$MODRINTH_PROJECT" | jq -r .id)
+
           # Snapshots and alphas are alpha versions, release candidates and betas are betas, any case.
           # Matched as whole words, e.g. 1.2.0-Snapshot-1 or 1.2.0-RC2, so a word that only contains "rc" doesn't count
           TYPE=release
@@ -93,7 +96,7 @@ jobs:
           # The sources and javadoc jars keep the plugin jar's name with a -sources / -javadoc suffix, which is how
           # Modrinth's Maven repository serves them to IDEs
           jq -n \
-            --arg project "$MODRINTH_PROJECT" \
+            --arg project "$PROJECT_ID" \
             --arg version "$VERSION" \
             --arg type "$TYPE" \
             --rawfile changelog "$NOTES" \
@@ -115,12 +118,18 @@ jobs:
               file_types: {sources: "sources-jar", javadoc: "javadoc-jar"}
             }' > modrinth-version.json
 
-          curl -sS --fail-with-body -A "$USER_AGENT" -H "Authorization: $MODRINTH_TOKEN" \
+          STATUS=$(curl -sS -o modrinth-response.json -w '%{http_code}' -A "$USER_AGENT" -H "Authorization: $MODRINTH_TOKEN" \
             -F "data=<modrinth-version.json;type=application/json" \
             -F "plugin=@target/ServerLevels-$VERSION.jar;type=application/java-archive" \
             -F "sources=@target/ServerLevels-$VERSION-sources.jar;type=application/java-archive" \
             -F "javadoc=@target/ServerLevels-$VERSION-javadoc.jar;type=application/java-archive" \
-            "$API/version" > modrinth-response.json
+            "$API/version")
+          if [ "$STATUS" != "200" ]; then
+            # Show what Modrinth didn't like, and what was sent (without the files)
+            echo "::error::Modrinth returned HTTP $STATUS: $(cat modrinth-response.json)"
+            jq . modrinth-version.json
+            exit 1
+          fi
           echo "Published https://modrinth.com/plugin/$MODRINTH_PROJECT/version/$(jq -r .id modrinth-response.json)"
 
       - name: Create the GitHub release
