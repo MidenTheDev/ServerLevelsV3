@@ -8,6 +8,7 @@ import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
 import org.jetbrains.annotations.ApiStatus;
 import us.to.midensthings.serverLevels.ServerLevels;
+import us.to.midensthings.serverLevels.api.LeaderboardEntry;
 import us.to.midensthings.serverLevels.systems.LeveledPlayer;
 
 import java.io.File;
@@ -16,6 +17,11 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.Consumer;
 
+/***
+ * Reads and writes player data. Internal: use ServerLevelsAPI and LeveledPlayer instead, which also keep the cache of online
+ * players' data right.
+ */
+@ApiStatus.Internal
 public class DatabaseManager {
 
     private final ServerLevels plugin = ServerLevels.getPlugin(ServerLevels.class);
@@ -33,8 +39,31 @@ public class DatabaseManager {
      * @param autoAdd whether to add the player to the system if they aren't in it yet
      * @param expMultiplier the player's exp multiplier for the system
      */
-    @ApiStatus.Internal
     public record SystemLoad(String system, boolean autoAdd, double expMultiplier) {}
+
+    /***
+     * A player's loaded data.
+     * @param loaded the data by system name. Systems the player isn't in are left out
+     * @param added the systems the player was just added to, because they auto add players
+     */
+    public record LoadResult(Map<String, LeveledPlayer> loaded, Set<String> added) {
+        static final LoadResult EMPTY = new LoadResult(Map.of(), Set.of());
+    }
+
+    /***
+     * @param player the player's data, null if the system's table couldn't be read
+     * @param added whether the player was added, false if they were already in the system
+     */
+    public record AddResult(LeveledPlayer player, boolean added) {}
+
+    /***
+     * A player's level and exp at one moment, used to include online players' unsaved progress in leaderboards
+     */
+    public record Standing(int level, double exp) {
+        boolean isAbove(Standing other) {
+            return level > other.level || (level == other.level && exp > other.exp);
+        }
+    }
 
 
     private static final String DEFAULT_TABLE_PREFIX = "sys_";
@@ -140,9 +169,10 @@ public class DatabaseManager {
      * @return a future that completes on the database thread once the database is ready
      */
     @ApiStatus.Internal
-    public CompletableFuture<Void> setupDatabaseAsync(FileConfiguration config, YamlConfiguration levelSystemsConf) {
+    public CompletableFuture<Void> setupDatabaseAsync(FileConfiguration config, YamlConfiguration levelSystemsConf, Collection<String> otherSystems) {
         DatabaseSettings settings = DatabaseSettings.fromConfig(config);
-        Set<String> systemNames = levelSystemsConf.getKeys(false);
+        Set<String> systemNames = new LinkedHashSet<>(levelSystemsConf.getKeys(false));
+        systemNames.addAll(otherSystems);
         return CompletableFuture.runAsync(() -> setupDatabaseNow(settings, systemNames), dbExecutor);
     }
 
@@ -412,27 +442,26 @@ public class DatabaseManager {
      * Blocks until done, so never call this on the main thread.
      * @return the loaded data by system name. Systems the player isn't in are left out.
      */
-    @ApiStatus.Internal
-    public Map<String, LeveledPlayer> loadPlayerNow(UUID uuid, List<SystemLoad> systems) {
+    public LoadResult loadPlayerNow(UUID uuid, List<SystemLoad> systems) {
         return callOnDbThread(() -> loadPlayerRecords(uuid, systems));
     }
 
     /***
      * Loads the player's data for each of the systems, adding them to auto add systems first.
-     * @param onLoaded called on the database thread with the loaded data by system name. Systems the player isn't in are left out.
-     *                 Use Tasks to get onto the right thread before touching the Bukkit API.
+     * @param onLoaded called on the database thread with the loaded data. Use Tasks to get onto the right thread before touching
+     *                 the Bukkit API.
      */
-    @ApiStatus.Internal
-    public void loadPlayerAsync(UUID uuid, List<SystemLoad> systems, Consumer<Map<String, LeveledPlayer>> onLoaded) {
+    public void loadPlayerAsync(UUID uuid, List<SystemLoad> systems, Consumer<LoadResult> onLoaded) {
         runOnDbThread(() -> onLoaded.accept(loadPlayerRecords(uuid, systems)));
     }
 
-    private Map<String, LeveledPlayer> loadPlayerRecords(UUID uuid, List<SystemLoad> systems) {
+    private LoadResult loadPlayerRecords(UUID uuid, List<SystemLoad> systems) {
         Map<String, LeveledPlayer> loaded = new HashMap<>();
+        Set<String> added = new HashSet<>();
         try (Connection connection = dataSource.getConnection()) {
             for (SystemLoad load : systems) {
-                if (load.autoAdd()) {
-                    insertIfMissing(connection, uuid, load.system());
+                if (load.autoAdd() && insertIfMissing(connection, uuid, load.system())) {
+                    added.add(load.system());
                 }
                 LeveledPlayer lp = selectPlayer(connection, uuid, load.system(), load.expMultiplier());
                 if (lp != null) {
@@ -442,10 +471,24 @@ public class DatabaseManager {
         } catch (SQLException e) {
             e.printStackTrace();
         }
-        return loaded;
+        return new LoadResult(loaded, added);
     }
 
-    private void insertIfMissing(Connection connection, UUID uuid, String system) throws SQLException {
+    /***
+     * Adds the player to the system with 0 exp and level 0 if they aren't in it, then loads their data in it
+     * @return a future that completes on the database thread
+     */
+    public CompletableFuture<AddResult> addPlayer(UUID uuid, String system, double expMultiplier) {
+        return supplyOnDbThread(() -> {
+            try (Connection connection = dataSource.getConnection()) {
+                boolean added = insertIfMissing(connection, uuid, system);
+                return new AddResult(selectPlayer(connection, uuid, system, expMultiplier), added);
+            }
+        });
+    }
+
+    // Returns whether a record was added
+    private boolean insertIfMissing(Connection connection, UUID uuid, String system) throws SQLException {
         // Generate default player stats for the level system.
         String createDefaultStats = switch (dataFormat) {
             case ("mysql") -> "INSERT IGNORE INTO " + getTableName(system) + " (uuid, exp, level) "
@@ -461,7 +504,7 @@ public class DatabaseManager {
 
         try (PreparedStatement pstmt = connection.prepareStatement(createDefaultStats)) {
             pstmt.setString(1, uuid.toString());
-            pstmt.execute();
+            return pstmt.executeUpdate() > 0;
         }
     }
 
@@ -525,20 +568,115 @@ public class DatabaseManager {
 
 
     public void removePlayer(Player p, String levelSystem) {
-        UUID uuid = p.getUniqueId();
-        runOnDbThread(() -> {
-            // Get connection
+        removePlayer(p.getUniqueId(), levelSystem);
+    }
+
+    /***
+     * Deletes the player's data in the system
+     * @return a future that completes on the database thread with whether they had any
+     */
+    public CompletableFuture<Boolean> removePlayer(UUID uuid, String levelSystem) {
+        return supplyOnDbThread(() -> {
+            try (Connection connection = dataSource.getConnection();
+                 PreparedStatement pstmt = connection.prepareStatement("DELETE FROM " + getTableName(levelSystem) + " WHERE uuid = ?")) {
+                pstmt.setString(1, uuid.toString());
+                return pstmt.executeUpdate() > 0;
+            }
+        });
+    }
+
+    /***
+     * Gets the system's top players by level, then exp.
+     * @param cached online players' current standings, which replace what's in the database since it may be out of date
+     * @return a future that completes on the database thread with the players, best first
+     */
+    public CompletableFuture<List<LeaderboardEntry>> getTopPlayers(String system, int limit, Map<UUID, Standing> cached) {
+        if (limit <= 0) {
+            return CompletableFuture.completedFuture(List.of());
+        }
+        return supplyOnDbThread(() -> {
+            Map<UUID, Standing> standings = new HashMap<>();
+            // Cached players may rank lower than in the database, so read enough rows to still have the top players without them
+            String query = "SELECT uuid, level, exp FROM " + getTableName(system) + " ORDER BY level DESC, exp DESC LIMIT ?";
+            try (Connection connection = dataSource.getConnection();
+                 PreparedStatement pstmt = connection.prepareStatement(query)) {
+                pstmt.setInt(1, (int) Math.min(Integer.MAX_VALUE, (long) limit + cached.size()));
+                try (ResultSet rs = pstmt.executeQuery()) {
+                    while (rs.next()) {
+                        standings.put(UUID.fromString(rs.getString("uuid")), new Standing(rs.getInt("level"), rs.getDouble("exp")));
+                    }
+                }
+            }
+            standings.putAll(cached);
+
+            List<Map.Entry<UUID, Standing>> sorted = new ArrayList<>(standings.entrySet());
+            sorted.sort((a, b) -> {
+                int byLevel = Integer.compare(b.getValue().level(), a.getValue().level());
+                return byLevel != 0 ? byLevel : Double.compare(b.getValue().exp(), a.getValue().exp());
+            });
+            List<LeaderboardEntry> top = new ArrayList<>();
+            int rank = 0;
+            Standing previous = null;
+            for (int i = 0; i < sorted.size() && i < limit; i++) {
+                Standing standing = sorted.get(i).getValue();
+                // Players with the same level and exp share a rank
+                if (previous == null || previous.isAbove(standing)) {
+                    rank = i + 1;
+                }
+                previous = standing;
+                top.add(new LeaderboardEntry(rank, sorted.get(i).getKey(), standing.level(), standing.exp()));
+            }
+            return top;
+        });
+    }
+
+    /***
+     * Gets the player's rank in the system, 1 for the top player
+     * @param cached online players' current standings, which replace what's in the database since it may be out of date
+     * @return a future that completes on the database thread with the rank, empty if the player isn't in the system
+     */
+    public CompletableFuture<OptionalInt> getRank(UUID uuid, String system, Map<UUID, Standing> cached) {
+        return supplyOnDbThread(() -> {
+            String table = getTableName(system);
             try (Connection connection = dataSource.getConnection()) {
-                String deleteRecord = "DELETE FROM " + getTableName(levelSystem) + " WHERE uuid = ?";
-
-                try (PreparedStatement pstmt = connection.prepareStatement(deleteRecord)) {
-                    pstmt.setString(1, uuid.toString());
-
-                    pstmt.executeUpdate();
+                Standing standing = cached.get(uuid);
+                if (standing == null) {
+                    try (PreparedStatement pstmt = connection.prepareStatement("SELECT level, exp FROM " + table + " WHERE uuid=?")) {
+                        pstmt.setString(1, uuid.toString());
+                        try (ResultSet rs = pstmt.executeQuery()) {
+                            if (!rs.next()) {
+                                return OptionalInt.empty();
+                            }
+                            standing = new Standing(rs.getInt("level"), rs.getDouble("exp"));
+                        }
+                    }
                 }
 
-            } catch (SQLException e) {
-                e.printStackTrace();
+                // Players above them in the database, leaving out cached players, whose database rows may be out of date
+                StringBuilder query = new StringBuilder("SELECT COUNT(*) FROM " + table + " WHERE (level > ? OR (level = ? AND exp > ?))");
+                List<UUID> cachedIds = new ArrayList<>(cached.keySet());
+                if (!cachedIds.isEmpty()) {
+                    query.append(" AND uuid NOT IN (").append("?,".repeat(cachedIds.size() - 1)).append("?)");
+                }
+                long above;
+                try (PreparedStatement pstmt = connection.prepareStatement(query.toString())) {
+                    pstmt.setInt(1, standing.level());
+                    pstmt.setInt(2, standing.level());
+                    pstmt.setDouble(3, standing.exp());
+                    for (int i = 0; i < cachedIds.size(); i++) {
+                        pstmt.setString(4 + i, cachedIds.get(i).toString());
+                    }
+                    try (ResultSet rs = pstmt.executeQuery()) {
+                        rs.next();
+                        above = rs.getLong(1);
+                    }
+                }
+                for (Standing other : cached.values()) {
+                    if (other.isAbove(standing)) {
+                        above++;
+                    }
+                }
+                return OptionalInt.of((int) Math.min(Integer.MAX_VALUE, above + 1));
             }
         });
     }
@@ -558,6 +696,28 @@ public class DatabaseManager {
         if (dataSource != null) {
             dataSource.close();
         }
+    }
+
+    private interface SqlTask<T> {
+        T run() throws SQLException;
+    }
+
+    // Runs the task on the database thread, failing the future if it throws or the database is shut down
+    private <T> CompletableFuture<T> supplyOnDbThread(SqlTask<T> task) {
+        CompletableFuture<T> future = new CompletableFuture<>();
+        try {
+            dbExecutor.execute(() -> {
+                try {
+                    future.complete(task.run());
+                } catch (Throwable t) {
+                    plugin.getLogger().severe("Database error: " + t.getMessage());
+                    future.completeExceptionally(t);
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            future.completeExceptionally(new IllegalStateException("The database has already been shut down", e));
+        }
+        return future;
     }
 
     private void runOnDbThread(Runnable task) {

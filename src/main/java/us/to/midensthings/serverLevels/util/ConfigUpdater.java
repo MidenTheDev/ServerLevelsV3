@@ -4,7 +4,7 @@ import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.FileConfiguration;
 import us.to.midensthings.serverLevels.ServerLevels;
 import us.to.midensthings.serverLevels.systems.LevelSystem;
-import us.to.midensthings.serverLevels.data.ExpRateLimiter;
+import us.to.midensthings.serverLevels.api.ExpSource;
 import us.to.midensthings.serverLevels.data.SystemConfigs;
 
 import java.util.ArrayList;
@@ -235,9 +235,9 @@ public final class ConfigUpdater {
             // Every source uses its default when the section is missing
             return;
         }
-        for (ExpRateLimiter.Source source : ExpRateLimiter.Source.values()) {
-            if (!sources.contains(source.getConfigKey(), true)) {
-                sources.set(source.getConfigKey(), source.isLimitedByDefault());
+        for (ExpSource source : ExpSource.rateLimitedBuiltIns()) {
+            if (!sources.contains(source.getId(), true)) {
+                sources.set(source.getId(), source.isLimitedByDefault());
             }
         }
         // The comment now mentions harvest-crop

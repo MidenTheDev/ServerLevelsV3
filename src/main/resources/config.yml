@@ -42,7 +42,8 @@ rate-limiter:
   # Exp never drops below this fraction of normal. 0 lets it drop to no exp at all
   minimum-multiplier: 0.1
   # Which kinds of exp are limited. block-break and harvest-crop are off by default, since mining the same block or
-  # harvesting the same crop is normal play
+  # harvesting the same crop is normal play. Other plugins can add their own sources, which can be listed here too
+  # (e.g. myplugin:quest-complete: true). Sources not listed use their default
   sources:
     chat: true
     mob-kill: true

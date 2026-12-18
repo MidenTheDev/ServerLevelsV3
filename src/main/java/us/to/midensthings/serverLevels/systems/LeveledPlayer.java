@@ -5,7 +5,12 @@ import net.kyori.adventure.title.Title;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.persistence.PersistentDataType;
+import org.jetbrains.annotations.ApiStatus;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 import us.to.midensthings.serverLevels.ServerLevels;
+import us.to.midensthings.serverLevels.api.ExpSource;
+import us.to.midensthings.serverLevels.customevents.ExpPauseEvent;
 import us.to.midensthings.serverLevels.util.MessageFormatter;
 import us.to.midensthings.serverLevels.customevents.ExpGainEvent;
 import us.to.midensthings.serverLevels.customevents.LevelDownEvent;
@@ -27,6 +32,10 @@ import java.util.concurrent.CompletableFuture;
  console commands, another admin's region). Exp, level, multiplier and paused are guarded by this object's lock. Level up and
  level down events, ExpGainEvent, messages and milestones run on the thread that owns the player (the main thread on Paper),
  after the lock is released, right away if the change was made on that thread.
+ <p>
+ Exp gains (gainExp and incrementExp) call ExpGainEvent before the exp is added, which has to happen on the thread that owns
+ the player. A gain started on any other thread is passed to that thread, so it happens slightly later: use the returned
+ future to know when it's done.
  */
 public class LeveledPlayer {
     private static final ServerLevels plugin = ServerLevels.getPlugin(ServerLevels.class);
@@ -88,29 +97,53 @@ public class LeveledPlayer {
     /***
      * Pauses or unpauses the player's exp gains from gameplay in this system. While paused, gainExp does nothing,
      * but incrementExp and the other setters still work, so admins can still change the player's exp and level.
+     * Calls ExpPauseEvent if it changed.
      */
-    public synchronized void setPaused(boolean paused) {
-        this.paused = paused;
-        dirty = true;
+    public void setPaused(boolean paused) {
+        synchronized (this) {
+            if (this.paused == paused) {
+                return;
+            }
+            this.paused = paused;
+            dirty = true;
+        }
+        runForPlayer(() -> new ExpPauseEvent(this, paused).callEvent());
     }
 
     /***
-     * Gives the player exp earned through gameplay, like mining or killing mobs. Does nothing while the player is paused.
-     * Use incrementExp to change exp regardless of pauses.
-     * @return whether the exp was given
+     * Gives the player exp earned through gameplay from another plugin, see {@link #gainExp(double, ExpSource, String)}.
+     * @return whether the exp was given. If this isn't the player's thread the gain happens on it slightly later, and this
+     * returns true unless the player's gains are paused
      */
     public boolean gainExp(double expToAdd) {
+        return gainExp(expToAdd, ExpSource.PLUGIN, null).getNow(true);
+    }
+
+    /***
+     * Gives the player exp earned through gameplay, see {@link #gainExp(double, ExpSource, String)}
+     */
+    public @NotNull CompletableFuture<Boolean> gainExp(double expToAdd, @NotNull ExpSource source) {
+        return gainExp(expToAdd, source, null);
+    }
+
+    /***
+     * Gives the player exp earned through gameplay, like mining or killing mobs. The system's, the player's and any
+     * booster's multipliers are applied, then ExpGainEvent is called. Does nothing while the player is paused, or while they
+     * can't gain exp in this system (creative mode or a disabled world, if the system says so).
+     * Use incrementExp to give exp regardless of those.
+     * <p>
+     * This doesn't go through the rate limiter. Use ServerLevelsAPI.giveExp to give exp for an action in every system with
+     * the rate limiter, the way ServerLevels' own gains work.
+     * @param source where the exp came from
+     * @param key what exactly was done, e.g. a block or mob type, or null. Shown in ExpGainEvent
+     * @return a future with whether the exp was given, completed right away if this is the player's thread (or they're offline)
+     */
+    public @NotNull CompletableFuture<Boolean> gainExp(double expToAdd, @NotNull ExpSource source, @Nullable String key) {
         if (isPaused()) {
             plugin.debug(getPlayerName() + " didn't get " + expToAdd + " exp in " + system + ", their exp gains are paused");
-            return false;
+            return CompletableFuture.completedFuture(false);
         }
-        Player player = getPlayer();
-        if (player != null && !getSystem().canGainExp(player)) {
-            plugin.debug(player.getName() + " didn't get " + expToAdd + " exp in " + system + ", they're in creative/spectator mode or a disabled world");
-            return false;
-        }
-        incrementExp(expToAdd);
-        return true;
+        return addExp(expToAdd, source, key, true);
     }
 
     /***
@@ -260,21 +293,72 @@ public class LeveledPlayer {
     }
 
     /***
-     * Increases the player's exp by the given value.
-     * Triggers level ups. Does NOT save to database.
-     * @param expToAdd
+     * Increases the player's exp by the given value, from another plugin. See {@link #incrementExp(double, ExpSource)}
      */
     public void incrementExp(double expToAdd) {
+        incrementExp(expToAdd, ExpSource.PLUGIN);
+    }
+
+    /***
+     * Increases the player's exp by the given value, with the system's, the player's and any booster's multipliers.
+     * Works while the player is paused, in creative mode or in a disabled world, unlike gainExp. Calls ExpGainEvent for gains
+     * above 0. Triggers level ups. Does NOT save to database.
+     * @param source where the exp came from, e.g. ExpSource.COMMAND
+     * @return a future with whether the exp was given (false if an ExpGainEvent listener cancelled it), completed right away
+     * if this is the player's thread (or they're offline)
+     */
+    public @NotNull CompletableFuture<Boolean> incrementExp(double expToAdd, @NotNull ExpSource source) {
+        return addExp(expToAdd, source, null, false);
+    }
+
+    // Adds the exp on the thread that owns the player, so ExpGainEvent can be called there
+    private CompletableFuture<Boolean> addExp(double expToAdd, ExpSource source, String key, boolean gameplay) {
+        Player player = getPlayer();
+        if (player == null || Bukkit.isOwnedByCurrentRegion(player)) {
+            return CompletableFuture.completedFuture(addExpNow(player, expToAdd, source, key, gameplay));
+        }
+        CompletableFuture<Boolean> result = new CompletableFuture<>();
+        Tasks.runForPlayer(player, () -> {
+            try {
+                result.complete(addExpNow(player, expToAdd, source, key, gameplay));
+            } catch (Throwable t) {
+                result.completeExceptionally(t);
+                throw t;
+            }
+        }, () -> result.complete(false));
+        return result;
+    }
+
+    // Must be on the thread that owns the player, or any thread if they're offline (player is null)
+    private boolean addExpNow(Player player, double expToAdd, ExpSource source, String key, boolean gameplay) {
         LevelSystem ls = getSystem();
+        if (ls == null) {
+            // The system was unregistered
+            return false;
+        }
+        if (gameplay && player != null && !ls.canGainExp(player)) {
+            plugin.debug(player.getName() + " didn't get " + expToAdd + " exp in " + system + ", they're in creative/spectator mode or a disabled world");
+            return false;
+        }
         // An active booster multiplies the total, so a 2x booster doubles whatever the player would normally get
         double boosterMultiplier = plugin.getBoosterManager().getMultiplier(system);
-        double expGained;
+        double playerMultiplier = getExpMultiplier();
+        double expGained = expToAdd * ls.getExpMultiplier() * playerMultiplier * boosterMultiplier;
+        if (expGained > 0) {
+            ExpGainEvent event = new ExpGainEvent(this, expGained, expToAdd, source, key);
+            if (!event.callEvent()) {
+                plugin.debug(getPlayerName() + "'s " + expGained + " exp in " + system + " was cancelled by another plugin");
+                return false;
+            }
+            expGained = event.getExpGained();
+        }
+
         List<LevelChange> changes;
         synchronized (this) {
-            expGained = expToAdd * ls.getExpMultiplier() * this.expMultiplier * boosterMultiplier;
             if (plugin.isDebugMode()) {
-                plugin.debug(getPlayerName() + " gained " + expGained + " exp in " + system + " (base " + expToAdd + ", system multiplier "
-                        + ls.getExpMultiplier() + " x player multiplier " + expMultiplier + " x booster " + boosterMultiplier + ")");
+                plugin.debug(getPlayerName() + " gained " + expGained + " exp in " + system + " from " + source + (key == null ? "" : " (" + key + ")")
+                        + " (base " + expToAdd + ", system multiplier " + ls.getExpMultiplier() + " x player multiplier " + playerMultiplier
+                        + " x booster " + boosterMultiplier + ")");
             }
             this.exp += expGained;
             dirty = true;
@@ -285,23 +369,19 @@ public class LeveledPlayer {
             changes = adjustLevelLocked(ls);
         }
 
-        boolean showExpGain = ls.showExpGain();
-        runForPlayer(() -> {
-            // Show player the exp gain title
-            Player player = getPlayer();
-            if (showExpGain && player != null) {
-                // Show the exp actually gained after multipliers
-                String expMsg = ls.getExpGainMsg().replace("%exp%",EXP_FORMAT.get().format(expGained)).replace("%system%",system);
-                Component expGainMsg = MessageFormatter.format(player, expMsg);
-
-                player.sendActionBar(expGainMsg);
-            }
-            fireLevelChanges(ls, changes);
-            // Let other plugins see the gain, after any level ups it caused
-            if (expGained > 0) {
-                new ExpGainEvent(this, expGained, expToAdd).callEvent();
-            }
-        });
+        if (player == null) {
+            // Offline, level up events go to the global thread
+            dispatchLevelChanges(ls, changes);
+            return true;
+        }
+        if (ls.showExpGain()) {
+            // Show the exp actually gained after multipliers
+            String expMsg = ls.getExpGainMsg().replace("%exp%",EXP_FORMAT.get().format(expGained)).replace("%system%",system);
+            Component expGainMsg = MessageFormatter.format(player, expMsg);
+            player.sendActionBar(expGainMsg);
+        }
+        fireLevelChanges(ls, changes);
+        return true;
     }
 
     /***
@@ -426,7 +506,7 @@ public class LeveledPlayer {
             if (change.up()) {
                 ls.sendLevelupMessage(getPlayer(), change.newLevel());
                 new LevelUpEvent(this, change.newLevel()).callEvent();
-                ls.runMilestone(change.newLevel(), getPlayer());
+                ls.runMilestone(this, change.newLevel());
             } else {
                 new LevelDownEvent(this, change.newLevel()).callEvent();
             }
@@ -444,6 +524,30 @@ public class LeveledPlayer {
         }
     }
 
+
+    /***
+     * Sets the player's exp and changes their level to match, in one step. Calls level up and level down events
+     * and gives milestone rewards, like gaining or losing the exp would. Does NOT save to database.
+     */
+    public void setExpAndAdjust(double exp) {
+        LevelSystem ls = getSystem();
+        List<LevelChange> changes;
+        synchronized (this) {
+            this.exp = Math.max(0, exp);
+            dirty = true;
+            changes = adjustLevelLocked(ls);
+        }
+        dispatchLevelChanges(ls, changes);
+    }
+
+    /***
+     * Sets the player's level (kept between 0 and the max level) and their exp to the minimum for it, in one step.
+     * Like /sl level set, this doesn't call level up or level down events or give milestone rewards. Does NOT save to database.
+     */
+    public synchronized void setLevelAndAdjust(int level) {
+        setLevel(level);
+        adjustExp();
+    }
 
     /***
      * Adjusts this player's exp according to their current level.

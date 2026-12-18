@@ -72,6 +72,20 @@ public final class Tasks {
     }
 
     /***
+     * Runs the task on the thread that owns the player, right away if this is that thread.
+     * @param dropped runs instead if the task can't run: the player logs off first, or the plugin is disabled
+     */
+    public static void runForPlayer(Player player, Runnable task, Runnable dropped) {
+        if (Bukkit.isOwnedByCurrentRegion(player)) {
+            task.run();
+            return;
+        }
+        if (!plugin.isEnabled() || player.getScheduler().run(plugin, scheduled -> task.run(), dropped) == null) {
+            dropped.run();
+        }
+    }
+
+    /***
      * Runs the task on the thread that owns the player after the delay, at least 1 tick.
      * The task is dropped if the player logs off before it runs.
      */

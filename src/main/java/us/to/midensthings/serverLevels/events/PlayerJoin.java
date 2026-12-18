@@ -8,6 +8,7 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import us.to.midensthings.serverLevels.ServerLevels;
+import us.to.midensthings.serverLevels.data.DatabaseManager;
 import us.to.midensthings.serverLevels.data.PlayerLoader;
 import us.to.midensthings.serverLevels.systems.LevelSystem;
 import us.to.midensthings.serverLevels.systems.LeveledPlayer;
@@ -22,7 +23,7 @@ public class PlayerJoin implements Listener {
     private static final long PENDING_LOGIN_TIMEOUT_MS = 60_000;
 
     // Data loaded during pre-login, waiting for the player to actually join
-    private record PendingLogin(Map<String, LeveledPlayer> loaded, Set<String> checkedSystems, long loadedAt) {}
+    private record PendingLogin(Map<String, LeveledPlayer> loaded, Set<String> added, Set<String> checkedSystems, long loadedAt) {}
     private final Map<UUID, PendingLogin> pendingLogins = new ConcurrentHashMap<>();
 
     @EventHandler(priority = EventPriority.MONITOR)
@@ -43,12 +44,12 @@ public class PlayerJoin implements Listener {
         // Pre-login is async, so it's fine to wait on the database here.
         // Loading goes through the database thread, so this always runs after the save from their last logout
         Collection<LevelSystem> systems = plugin.getLevelSystemRegistry().getAllSystems();
-        Map<String, LeveledPlayer> loaded = plugin.getDatabaseManager().loadPlayerNow(uuid,
+        DatabaseManager.LoadResult loaded = plugin.getDatabaseManager().loadPlayerNow(uuid,
                 PlayerLoader.buildLoads(Bukkit.getOfflinePlayer(uuid).getPersistentDataContainer(), systems));
 
         Set<String> checkedSystems = new HashSet<>();
         systems.forEach(system -> checkedSystems.add(system.getSystemName()));
-        pendingLogins.put(uuid, new PendingLogin(loaded, checkedSystems, now));
+        pendingLogins.put(uuid, new PendingLogin(loaded.loaded(), loaded.added(), checkedSystems, now));
     }
 
     @EventHandler(priority = EventPriority.LOWEST)
@@ -63,12 +64,7 @@ public class PlayerJoin implements Listener {
             return;
         }
 
-        pending.loaded().forEach((systemName, lp) -> {
-            LevelSystem system = plugin.getLevelSystemRegistry().getLevelSystem(systemName);
-            if (system != null) {
-                system.getPlayerCache().putIfAbsent(uuid, lp);
-            }
-        });
+        PlayerLoader.cacheLoaded(uuid, pending.loaded(), pending.added());
 
         // Load any systems added by a reload between pre-login and joining
         List<LevelSystem> missedSystems = plugin.getLevelSystemRegistry().getAllSystems().stream()

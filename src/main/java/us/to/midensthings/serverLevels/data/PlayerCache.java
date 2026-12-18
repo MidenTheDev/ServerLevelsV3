@@ -1,9 +1,12 @@
 package us.to.midensthings.serverLevels.data;
 
 import org.bukkit.entity.Player;
+import org.jetbrains.annotations.ApiStatus;
 import us.to.midensthings.serverLevels.ServerLevels;
 import us.to.midensthings.serverLevels.systems.LeveledPlayer;
 
+import java.util.Collection;
+import java.util.Collections;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -17,9 +20,11 @@ public class PlayerCache {
     }
 
     /***
-     * Caches the player, unless they are already cached.
+     * Caches the player, unless they are already cached. Internal: players are cached when they join, use ServerLevelsAPI.addPlayer
+     * to add a player to a system.
      * @return true if the player was cached, false if they were already cached
      */
+    @ApiStatus.Internal
     public boolean putIfAbsent(UUID uuid, LeveledPlayer lp) {
         if (cacheMap.putIfAbsent(uuid, lp) != null) {
             plugin.getLogger().warning("Attempted to cache player with uuid "+ uuid.toString()+" but they were already cached!");
@@ -47,9 +52,11 @@ public class PlayerCache {
     }
 
     /***
-     * Removes the player from the cache WITHOUT saving them to the database first.
+     * Removes the player from the cache WITHOUT saving them to the database first. Internal: use ServerLevelsAPI.removePlayer
+     * to remove a player from a system.
      * @param uuid
      */
+    @ApiStatus.Internal
     public void deletePlayer(UUID uuid) {
         cacheMap.remove(uuid);
     }
@@ -61,6 +68,13 @@ public class PlayerCache {
      */
     public LeveledPlayer getLeveledPlayer(UUID uuid) {
         return cacheMap.get(uuid);
+    }
+
+    /***
+     * @return the data of every cached (online) player in the system
+     */
+    public Collection<LeveledPlayer> getCachedPlayers() {
+        return Collections.unmodifiableCollection(cacheMap.values());
     }
 
     /***

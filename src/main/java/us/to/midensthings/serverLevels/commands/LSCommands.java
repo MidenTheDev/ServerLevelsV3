@@ -18,6 +18,10 @@ import us.to.midensthings.serverLevels.data.LevelSystemRegistry;
 import us.to.midensthings.serverLevels.systems.BuiltInExpGain;
 import us.to.midensthings.serverLevels.systems.LevelSystem;
 import us.to.midensthings.serverLevels.systems.ScalarType;
+import us.to.midensthings.serverLevels.systems.ExpCurveRegistry;
+import us.to.midensthings.serverLevels.api.ExpCurve;
+import us.to.midensthings.serverLevels.util.Tasks;
+import us.to.midensthings.serverLevels.customevents.LevelSystemRegisterEvent;
 import us.to.midensthings.serverLevels.util.Messages;
 
 import java.util.Locale;
@@ -29,7 +33,7 @@ import java.util.function.Function;
  */
 public class LSCommands {
     // Makes checking a new system's name and registering it one step
-    private static final Object CREATE_LOCK = new Object();
+    private static final Object CREATE_LOCK = LevelSystemRegistry.NAME_LOCK;
 
     private final ServerLevels plugin = ServerLevels.getPlugin(ServerLevels.class);
 
@@ -110,6 +114,7 @@ public class LSCommands {
                                     Messages.send(sender, "invalid-system-name");
                                     return Command.SINGLE_SUCCESS;
                                 }
+                                LevelSystem created = LevelSystem.createEmpty(systemName);
                                 // Locked so two admins (in different Folia regions, or the console) can't create the same name at once
                                 synchronized (CREATE_LOCK) {
                                     String existingName = findExistingSystemName(systemName);
@@ -120,8 +125,9 @@ public class LSCommands {
 
                                     // Create the table first. It's queued on the database thread, so players added to the system later always find it
                                     plugin.getDatabaseManager().createTable(systemName);
-                                    plugin.getLevelSystemRegistry().registerLevelSystem(LevelSystem.createEmpty(systemName));
+                                    plugin.getLevelSystemRegistry().registerLevelSystem(created);
                                 }
+                                Tasks.runGlobal(() -> new LevelSystemRegisterEvent(created, false).callEvent());
 
                                 Messages.send(sender, "system-created", "system", systemName);
                                 // The name is only letters, numbers and underscores, so it's safe inside the click actions
@@ -201,17 +207,17 @@ public class LSCommands {
                             }
 
                             String input = StringArgumentType.getString(ctx, "value");
-                            ScalarType newType;
-                            try {
-                                newType = ScalarType.valueOf(input.toUpperCase(Locale.ROOT));
-                            } catch (IllegalArgumentException e) {
+                            // A built-in type, or a curve another plugin registered
+                            ExpCurve newCurve = ExpCurveRegistry.get(input);
+                            if (newCurve == null) {
                                 Messages.send(ctx.getSource().getSender(), "invalid-scalar-type");
                                 return Command.SINGLE_SUCCESS;
                             }
 
-                            ScalarType oldType = levelSystem.getScalarType();
-                            levelSystem.setScalarType(newType);
-                            sendChanged(ctx, levelSystem, "scalarType", oldType, newType);
+                            String oldName = ExpCurveRegistry.nameOf(levelSystem.getExpCurve());
+                            levelSystem.setExpCurve(newCurve);
+                            sendChanged(ctx, levelSystem, "scalarType", oldName != null ? oldName : levelSystem.getExpCurveName(),
+                                    ExpCurveRegistry.nameOf(newCurve));
                             return Command.SINGLE_SUCCESS;
                         }));
     }

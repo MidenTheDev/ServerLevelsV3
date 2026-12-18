@@ -6,6 +6,7 @@ import org.bukkit.block.Block;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.plugin.PluginManager;
+import org.bukkit.plugin.ServicePriority;
 import org.bukkit.plugin.java.JavaPlugin;
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
 import us.to.midensthings.serverLevels.commands.LSCommands;
@@ -17,6 +18,10 @@ import us.to.midensthings.serverLevels.compat.PAPIExpansion;
 import us.to.midensthings.serverLevels.compat.PKAbilityUseTracker;
 import us.to.midensthings.serverLevels.compat.events.NouveauEnchantingCompatEvents;
 import us.to.midensthings.serverLevels.compat.events.ProjectKorraCompatEvents;
+import us.to.midensthings.serverLevels.api.ServerLevelsAPI;
+import us.to.midensthings.serverLevels.customevents.LevelSystemRegisterEvent;
+import us.to.midensthings.serverLevels.customevents.LevelSystemUnregisterEvent;
+import us.to.midensthings.serverLevels.customevents.ServerLevelsReloadEvent;
 import us.to.midensthings.serverLevels.data.BoosterManager;
 import us.to.midensthings.serverLevels.data.ExpRateLimiter;
 import us.to.midensthings.serverLevels.data.SystemConfigs;
@@ -73,6 +78,7 @@ public final class ServerLevels extends JavaPlugin {
     private PlacedBlockTracker placedBlockTracker;
     private PluginManager pm;
     private UpdateTracker updateTracker;
+    private final ServerLevelsAPIImpl api = new ServerLevelsAPIImpl(this);
 
     public List<String> enabledCompats = new ArrayList<>();
 
@@ -104,14 +110,14 @@ public final class ServerLevels extends JavaPlugin {
         loadDebugMode();
 
         // Level systems must exist before the join listener can load players into them
-        registerLevelSystems();
+        registerLevelSystems(false);
         registerEvents();
         registerCommands();
         loadCompats();
         startAutosave();
 
-        // For API usage
-        new Registries();
+        // For API usage. Plugins that depend on ServerLevels enable after it, so it's ready for them
+        Bukkit.getServicesManager().register(ServerLevelsAPI.class, api, this, ServicePriority.Normal);
 
         updateTracker = new UpdateTracker();
         if (getConfig().getBoolean("check-for-updates", true)) {
@@ -122,6 +128,7 @@ public final class ServerLevels extends JavaPlugin {
     @Override
     public void onDisable() {
         // Plugin shutdown logic
+        Bukkit.getServicesManager().unregisterAll(this);
         // Stops the autosave and booster timers. Booster time is saved below
         Tasks.cancelAll();
         // Unregister so a plugin manager reload doesn't leave the old expansion registered
@@ -179,16 +186,19 @@ public final class ServerLevels extends JavaPlugin {
 
         return CompletableFuture
                 .supplyAsync(() -> SystemConfigs.load(this), Tasks.ASYNC)
-                // Creates tables for any new systems before they're registered below
-                .thenCompose(files -> databaseManager.setupDatabaseAsync(config, files.levelSystems()).thenApply(ignored -> files))
+                // Creates tables for any new systems before they're registered below. Systems from other plugins too, in case
+                // the database changed
+                .thenCompose(files -> databaseManager.setupDatabaseAsync(config, files.levelSystems(),
+                        levelSystemRegistry.getPluginSystems().stream().map(LevelSystem::getSystemName).toList()).thenApply(ignored -> files))
                 .thenAcceptAsync(files -> {
                     applyConfigFiles(files);
                     reloadCompatConfigs();
-                    registerLevelSystems();
+                    registerLevelSystems(true);
                     startAutosave();
                     expRateLimiter.load(getConfig(), levelSystemsConf);
                     loadDebugMode();
                     Messages.load(this);
+                    new ServerLevelsReloadEvent().callEvent();
                 }, Tasks.GLOBAL)
                 .whenComplete((ignored, error) -> reloading.set(false));
     }
@@ -202,33 +212,56 @@ public final class ServerLevels extends JavaPlugin {
         pm.registerEvents(new PlayerLeave(), this);
     }
 
-    public void registerLevelSystems() {
-        // Build the new registry fully before swapping it in, so nothing ever sees a half filled registry
-        LevelSystemRegistry newRegistry = new LevelSystemRegistry();
-        levelSystemsConf.getConfigurationSection("").getKeys(false).forEach(system -> {
-            if (!LevelSystemRegistry.isValidSystemName(system)) {
-                logger.warning("Level system '" + system + "' has an invalid name and will not be loaded. Names can only contain letters, numbers, and underscores");
-                return;
-            }
-            if (levelSystemsConf.getBoolean(system+".enabled",true)) {
-                newRegistry.registerLevelSystem(system);
-            }
+    /***
+     * Registers every enabled level system from systems/, replacing the current ones. Systems registered by other plugins are kept.
+     * Must be called on the global region thread (the main thread on Paper).
+     * @param reload whether this is /sl reload, for LevelSystemRegisterEvent
+     */
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public void registerLevelSystems(boolean reload) {
+        List<LevelSystem> registered = new ArrayList<>();
+        List<LevelSystem> removed = new ArrayList<>();
+        // Locked so a plugin can't register a system into the old registry while it's being replaced
+        synchronized (LevelSystemRegistry.NAME_LOCK) {
+            LevelSystemRegistry oldRegistry = levelSystemRegistry;
+            List<LevelSystem> pluginSystems = oldRegistry == null ? List.of() : oldRegistry.getPluginSystems();
 
-        });
-
-        LevelSystemRegistry oldRegistry = levelSystemRegistry;
-        if (oldRegistry != null) {
-            // Keep the cached player data of systems that still exist, and save and drop systems that were removed
-            oldRegistry.getAllSystems().forEach(oldSystem -> {
-                LevelSystem newSystem = newRegistry.getLevelSystem(oldSystem.getSystemName());
-                if (newSystem != null) {
-                    newSystem.setPlayerCache(oldSystem.getPlayerCache());
-                } else {
-                    oldSystem.getPlayerCache().unloadAllPlayers();
+            // Build the new registry fully before swapping it in, so nothing ever sees a half filled registry
+            LevelSystemRegistry newRegistry = new LevelSystemRegistry();
+            levelSystemsConf.getConfigurationSection("").getKeys(false).forEach(system -> {
+                if (!LevelSystemRegistry.isValidSystemName(system)) {
+                    logger.warning("Level system '" + system + "' has an invalid name and will not be loaded. Names can only contain letters, numbers, and underscores");
+                    return;
                 }
+                if (pluginSystems.stream().anyMatch(pluginSystem -> pluginSystem.getSystemName().equalsIgnoreCase(system))) {
+                    logger.info("Skipping systems/" + system + ".yml, a plugin registered a level system with that name");
+                    return;
+                }
+                if (levelSystemsConf.getBoolean(system+".enabled",true)) {
+                    newRegistry.registerLevelSystem(system);
+                    registered.add(newRegistry.getLevelSystem(system));
+                }
+
             });
+            pluginSystems.forEach(newRegistry::registerPluginSystem);
+
+            if (oldRegistry != null) {
+                // Keep the cached player data of systems that still exist, and save and drop systems that were removed
+                oldRegistry.getAllSystems().forEach(oldSystem -> {
+                    LevelSystem newSystem = newRegistry.getLevelSystem(oldSystem.getSystemName());
+                    if (newSystem != null) {
+                        newSystem.setPlayerCache(oldSystem.getPlayerCache());
+                    } else {
+                        oldSystem.getPlayerCache().unloadAllPlayers();
+                        removed.add(oldSystem);
+                    }
+                });
+            }
+            levelSystemRegistry = newRegistry;
         }
-        levelSystemRegistry = newRegistry;
+
+        removed.forEach(system -> new LevelSystemUnregisterEvent(system).callEvent());
+        registered.forEach(system -> new LevelSystemRegisterEvent(system, reload).callEvent());
 
         // Load online players into any systems they aren't cached in yet. This covers players already online when
         // the plugin enables, systems added by a reload, and systems that now auto add players.
@@ -442,6 +475,13 @@ public final class ServerLevels extends JavaPlugin {
 
     public LevelSystemRegistry getLevelSystemRegistry() {
         return levelSystemRegistry;
+    }
+
+    /***
+     * @return the API, the same object as in Bukkit's ServicesManager
+     */
+    public ServerLevelsAPIImpl getApi() {
+        return api;
     }
 
     /***

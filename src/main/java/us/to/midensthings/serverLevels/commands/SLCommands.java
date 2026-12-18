@@ -16,6 +16,9 @@ import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import org.bukkit.persistence.PersistentDataType;
 import us.to.midensthings.serverLevels.ServerLevels;
+import us.to.midensthings.serverLevels.api.ExpSource;
+import us.to.midensthings.serverLevels.customevents.PlayerJoinSystemEvent;
+import us.to.midensthings.serverLevels.customevents.PlayerLeaveSystemEvent;
 import us.to.midensthings.serverLevels.data.PlayerLoader;
 import us.to.midensthings.serverLevels.systems.LevelSystem;
 import us.to.midensthings.serverLevels.systems.LeveledPlayer;
@@ -251,15 +254,13 @@ public class SLCommands {
                                 }
 
                                 LevelSystem system = plugin.getLevelSystemRegistry().getLevelSystem(levelSystem);
-                                if (system.getPlayerCache().getLeveledPlayer(p.getUniqueId()) == null) {
-                                    // Insert, then load from the database instead of caching a blank record, in case their real data is still loading.
-                                    // Both run on the database thread in order, so the load always sees the new record.
-                                    // The load reads the player's data container, so it starts on the player's own thread (Folia)
-                                    plugin.getDatabaseManager().initializePlayer(p.getUniqueId(), levelSystem);
-                                    Tasks.runForPlayer(p, () -> PlayerLoader.loadOnlinePlayer(p, List.of(system)));
-                                } else {
+                                if (system.getPlayerCache().getLeveledPlayer(p.getUniqueId()) != null) {
                                     Messages.send(sender, "system-already-joined", "system", levelSystem);
+                                    return Command.SINGLE_SUCCESS;
                                 }
+                                // Inserts, then loads from the database instead of caching a blank record, in case their real data is still loading.
+                                // Both run on the database thread in order, after any load already queued
+                                plugin.getApi().addPlayer(p.getUniqueId(), levelSystem, PlayerJoinSystemEvent.Reason.COMMAND);
 
                                 Messages.send(sender, "system-added", "player", p.getName(), "system", levelSystem);
                                 return Command.SINGLE_SUCCESS;
@@ -289,8 +290,7 @@ public class SLCommands {
                                     return Command.SINGLE_SUCCESS;
                                 }
 
-                                plugin.getLevelSystemRegistry().getLevelSystem(levelSystem).getPlayerCache().deletePlayer(p.getUniqueId());
-                                plugin.getDatabaseManager().removePlayer(p,levelSystem);
+                                plugin.getApi().removePlayer(p.getUniqueId(), levelSystem, PlayerLeaveSystemEvent.Reason.COMMAND);
 
                                 Messages.send(sender, "system-removed", "player", p.getName(), "system", levelSystem);
                                 return Command.SINGLE_SUCCESS;
@@ -503,8 +503,7 @@ public class SLCommands {
         if (lp == null) {
             return false;
         }
-        lp.setExp(newExp);
-        lp.adjustLevel();
+        lp.setExpAndAdjust(newExp);
         lp.save();
         return true;
     }
@@ -514,8 +513,7 @@ public class SLCommands {
         if (lp == null) {
             return false;
         }
-        lp.setLevel(newLevel);
-        lp.adjustExp();
+        lp.setLevelAndAdjust(newLevel);
         lp.save();
         return true;
     }
@@ -526,8 +524,8 @@ public class SLCommands {
             return false;
         }
 
-        lp.incrementExp(addedExp);
-        lp.save();
+        // Saved once the exp is added, which can happen a little later if the player is in another region (Folia)
+        lp.incrementExp(addedExp, ExpSource.COMMAND).thenAccept(added -> lp.save());
         return true;
     }
 

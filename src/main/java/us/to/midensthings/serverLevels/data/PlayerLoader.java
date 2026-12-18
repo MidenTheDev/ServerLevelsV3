@@ -6,6 +6,8 @@ import org.bukkit.entity.Player;
 import org.bukkit.persistence.PersistentDataType;
 import org.jetbrains.annotations.ApiStatus;
 import us.to.midensthings.serverLevels.ServerLevels;
+import us.to.midensthings.serverLevels.customevents.PlayerJoinSystemEvent;
+import us.to.midensthings.serverLevels.systems.LeveledPlayer;
 import us.to.midensthings.serverLevels.systems.LevelSystem;
 import us.to.midensthings.serverLevels.util.NamespacedKeys;
 import us.to.midensthings.serverLevels.util.Tasks;
@@ -13,6 +15,8 @@ import us.to.midensthings.serverLevels.util.Tasks;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /***
@@ -75,17 +79,32 @@ public final class PlayerLoader {
         plugin.getDatabaseManager().loadPlayerAsync(uuid, buildLoads(p.getPersistentDataContainer(), systems),
                 // Cached on the player's own thread, so it can't run at the same time as their quit. If they log off first,
                 // the task is dropped
-                loaded -> Tasks.runForPlayer(p, () -> {
+                result -> Tasks.runForPlayer(p, () -> {
             // Skip if the player logged off (or reconnected as a new session) while loading
             if (Bukkit.getPlayer(uuid) != p) {
                 return;
             }
-            loaded.forEach((systemName, lp) -> {
-                LevelSystem system = plugin.getLevelSystemRegistry().getLevelSystem(systemName);
-                if (system != null) {
-                    system.getPlayerCache().putIfAbsent(uuid, lp);
-                }
-            });
+            cacheLoaded(uuid, result.loaded(), result.added());
         }));
+    }
+
+    /***
+     * Caches the player's loaded data, then calls PlayerJoinSystemEvent for the systems they were just added to.
+     * Must be called on the thread that owns the player.
+     */
+    public static void cacheLoaded(UUID uuid, Map<String, LeveledPlayer> loaded, Set<String> added) {
+        loaded.forEach((systemName, lp) -> {
+            LevelSystem system = plugin.getLevelSystemRegistry().getLevelSystem(systemName);
+            if (system != null) {
+                system.getPlayerCache().putIfAbsent(uuid, lp);
+            }
+        });
+        for (String systemName : added) {
+            LevelSystem system = plugin.getLevelSystemRegistry().getLevelSystem(systemName);
+            LeveledPlayer lp = system == null ? null : system.getPlayerCache().getLeveledPlayer(uuid);
+            if (lp != null) {
+                new PlayerJoinSystemEvent(lp, PlayerJoinSystemEvent.Reason.AUTO_ADD).callEvent();
+            }
+        }
     }
 }

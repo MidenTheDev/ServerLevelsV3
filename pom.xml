@@ -15,6 +15,12 @@
     <properties>
         <java.version>25</java.version>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+
+        <!-- Where release.sh and the "Publish" GitHub workflow publish to on Modrinth -->
+        <modrinth.project>server-levels</modrinth.project>
+        <!-- Comma separated, no spaces. Update these when a release supports new Minecraft versions -->
+        <modrinth.gameVersions>26.1.2,26.2,26.3,26.4</modrinth.gameVersions>
+        <modrinth.loaders>paper,folia,purpur</modrinth.loaders>
     </properties>
 
     <build>
@@ -38,6 +44,37 @@
                         <phase>package</phase>
                         <goals>
                             <goal>shade</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+            <!-- Sources and javadoc jars, published next to the plugin so developers' IDEs can show the source and docs -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-source-plugin</artifactId>
+                <version>3.3.1</version>
+                <executions>
+                    <execution>
+                        <id>attach-sources</id>
+                        <goals>
+                            <goal>jar-no-fork</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-javadoc-plugin</artifactId>
+                <version>3.11.2</version>
+                <configuration>
+                    <!-- Don't fail the build over missing @param tags and similar -->
+                    <doclint>none</doclint>
+                </configuration>
+                <executions>
+                    <execution>
+                        <id>attach-javadocs</id>
+                        <goals>
+                            <goal>jar</goal>
                         </goals>
                     </execution>
                 </executions>

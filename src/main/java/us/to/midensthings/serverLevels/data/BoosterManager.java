@@ -6,6 +6,8 @@ import org.bukkit.configuration.file.YamlConfiguration;
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
 import us.to.midensthings.serverLevels.util.Tasks;
 import us.to.midensthings.serverLevels.ServerLevels;
+import us.to.midensthings.serverLevels.customevents.BoosterEndEvent;
+import us.to.midensthings.serverLevels.customevents.BoosterStartEvent;
 import us.to.midensthings.serverLevels.util.MessageFormatter;
 import us.to.midensthings.serverLevels.systems.LevelSystem;
 import us.to.midensthings.serverLevels.util.DurationParser;
@@ -199,7 +201,7 @@ public class BoosterManager {
 
         if (index == 0) {
             QueuedBooster cancelled = queue.pollFirst();
-            announceEnd(system, cancelled);
+            announceEnd(system, cancelled, BoosterEndEvent.Reason.CANCELLED);
             QueuedBooster next = queue.peekFirst();
             if (next != null) {
                 next.activeSince = now;
@@ -235,7 +237,7 @@ public class BoosterManager {
         QueuedBooster active = queue.peekFirst();
         boosters.remove(system);
         if (active != null) {
-            announceEnd(system, active);
+            announceEnd(system, active, BoosterEndEvent.Reason.CANCELLED);
         }
 
         save(true);
@@ -256,7 +258,7 @@ public class BoosterManager {
         while (active != null && active.remainingAt(now) <= 0) {
             long endedAt = active.activeSince + active.remainingNanos;
             queue.pollFirst();
-            announceEnd(system, active);
+            announceEnd(system, active, BoosterEndEvent.Reason.EXPIRED);
 
             active = queue.peekFirst();
             if (active != null) {
@@ -274,11 +276,16 @@ public class BoosterManager {
         plugin.getLogger().info("Started a " + formatMultiplier(booster.multiplier) + "x exp booster for " + system
                 + " lasting " + DurationParser.format(duration));
         broadcast(system, booster.multiplier, duration, true);
+        double multiplier = booster.multiplier;
+        // Called outside this manager's lock when it's on another thread, but always on the global thread
+        Tasks.runGlobal(() -> new BoosterStartEvent(system, multiplier, duration).callEvent());
     }
 
-    private void announceEnd(String system, QueuedBooster booster) {
+    private void announceEnd(String system, QueuedBooster booster, BoosterEndEvent.Reason reason) {
         plugin.getLogger().info("The " + formatMultiplier(booster.multiplier) + "x exp booster for " + system + " has ended");
         broadcast(system, booster.multiplier, Duration.ofNanos(booster.remainingNanos), false);
+        double multiplier = booster.multiplier;
+        Tasks.runGlobal(() -> new BoosterEndEvent(system, multiplier, reason).callEvent());
     }
 
     // Broadcasts the system's booster start or end message to everyone, if the system has broadcast-boosters on

@@ -271,49 +271,15 @@ public class ExpGainBuiltin implements Listener {
     }
 
     /***
-     * Gives each system its exp for one action. The exp is worked out on this thread (the event's), then given on the thread
-     * that owns the player, right away if that's this one. On Folia the player could be in another region, e.g. a killer
-     * standing across a region border. One action counts as one repeat for the rate limiter, however many systems give exp.
+     * Gives each system its exp for one action, through ServerLevelsAPI.giveExp: the rate limiter counts it once, then the exp is
+     * given on the thread that owns the player
      * @param key what was done, e.g. the mob type or block, repeats are counted per key
      * @param expFor the exp before the rate limiter for each system, 0 for none
      */
     private void give(Player p, BuiltInExpGain gainType, String key, ToDoubleFunction<LevelSystem> expFor) {
-        // NPCs don't get exp
-        if (p == null || EntityUtil.isNPC(p)) {
+        if (p == null) {
             return;
         }
-        Map<LevelSystem, Double> baseExp = new LinkedHashMap<>();
-        for (LevelSystem system : plugin.getLevelSystemRegistry().getAllSystems()) {
-            double exp = expFor.applyAsDouble(system);
-            if (exp != 0) {
-                baseExp.put(system, exp);
-            }
-        }
-        if (baseExp.isEmpty()) {
-            // No system gives exp for this, so it isn't recorded as a repeat either
-            return;
-        }
-        ExpRateLimiter.Gain gain = plugin.getExpRateLimiter().recordGain(p, gainType.getRateLimiterSource(), key);
-        Map<LevelSystem, Double> expBySystem = new LinkedHashMap<>();
-        baseExp.forEach((system, exp) -> expBySystem.put(system, exp * gain.multiplierFor(system)));
-
-        Tasks.runForPlayer(p, () -> {
-            if (p.isOnline()) {
-                expBySystem.forEach((system, exp) -> giveExp(p, system, exp));
-            }
-        });
-    }
-
-    // Adds the exp to the player in the system, autosave writes it to the database. Does nothing if the exp is 0 or the player isn't in the system
-    private void giveExp(Player p, LevelSystem system, double expToAdd) {
-        if (expToAdd == 0) {
-            return;
-        }
-        LeveledPlayer lp = LeveledPlayer.fromPlayer(p, system.getSystemName());
-        if (lp == null) {
-            // Player isn't in this system
-            return;
-        }
-        lp.gainExp(expToAdd);
+        plugin.getApi().giveExp(p, gainType.getRateLimiterSource(), key, expFor);
     }
 }

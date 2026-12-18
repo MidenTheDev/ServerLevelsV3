@@ -1,0 +1,143 @@
+name: Publish
+
+on:
+  push:
+    tags: ['*']   # runs when you push a version tag, e.g. 1.2.0 (it must match the version in pom.xml). release.sh does this
+
+permissions:
+  contents: write   # lets the workflow create the GitHub release
+
+# Every step skips what's already published, so a failed run can be re-run from the Actions page.
+# release.sh already stops the same version from being released twice
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the plugin
+        uses: actions/checkout@v4
+
+      - name: Check out the Maven repository
+        uses: actions/checkout@v4
+        with:
+          repository: MidenTheDev/maven
+          ref: main
+          path: maven-repo
+          ssh-key: ${{ secrets.MAVEN_DEPLOY_KEY }}
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+
+      - name: Check the tag, pom.xml version and release notes
+        run: |
+          VERSION=$(./mvnw -q help:evaluate -Dexpression=project.version -DforceStdout)
+          if [ "$VERSION" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME doesn't match the pom.xml version $VERSION"
+            exit 1
+          fi
+          NOTES="release-notes/$VERSION.md"
+          if [ ! -s "$NOTES" ]; then
+            echo "::error::$NOTES is missing or empty, release.sh should have committed it"
+            exit 1
+          fi
+          {
+            echo "VERSION=$VERSION"
+            echo "NOTES=$NOTES"
+            echo "MODRINTH_PROJECT=$(./mvnw -q help:evaluate -Dexpression=modrinth.project -DforceStdout)"
+            echo "MODRINTH_GAME_VERSIONS=$(./mvnw -q help:evaluate -Dexpression=modrinth.gameVersions -DforceStdout)"
+            echo "MODRINTH_LOADERS=$(./mvnw -q help:evaluate -Dexpression=modrinth.loaders -DforceStdout)"
+          } >> "$GITHUB_ENV"
+
+      - name: Build and publish to the Maven repository
+        run: |
+          # Builds the plugin, sources and javadoc jars, which the later steps upload too
+          if [ -d "maven-repo/us/to/midensthings/ServerLevels/$VERSION" ]; then
+            echo "::warning::Version $VERSION is already in the Maven repository, only building it"
+            ./mvnw -B clean package
+            exit 0
+          fi
+          ./mvnw -B clean deploy -DaltDeploymentRepository=midens-repo::file:${{ github.workspace }}/maven-repo
+          cd maven-repo
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .
+          git commit -m "Publish ServerLevels $VERSION"
+          git push
+
+      - name: Publish to Modrinth
+        env:
+          MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
+        run: |
+          USER_AGENT="MidenTheDev/ServerLevelsV3/$VERSION"
+          API="https://api.modrinth.com/v2"
+          STATUS=$(curl -s -o /dev/null -w '%{http_code}' -A "$USER_AGENT" -H "Authorization: $MODRINTH_TOKEN" \
+            "$API/project/$MODRINTH_PROJECT/version/$VERSION")
+          if [ "$STATUS" = "200" ]; then
+            echo "::warning::Version $VERSION is already on Modrinth, skipping it"
+            exit 0
+          fi
+
+          # Snapshots and alphas are alpha versions, betas and release candidates are betas
+          TYPE=release
+          if echo "$VERSION" | grep -qiE 'snapshot|alpha'; then
+            TYPE=alpha
+          elif echo "$VERSION" | grep -qiE 'beta|rc'; then
+            TYPE=beta
+          fi
+
+          # The sources and javadoc jars keep the plugin jar's name with a -sources / -javadoc suffix, which is how
+          # Modrinth's Maven repository serves them to IDEs
+          jq -n \
+            --arg project "$MODRINTH_PROJECT" \
+            --arg version "$VERSION" \
+            --arg type "$TYPE" \
+            --rawfile changelog "$NOTES" \
+            --arg gameVersions "$MODRINTH_GAME_VERSIONS" \
+            --arg loaders "$MODRINTH_LOADERS" \
+            '{
+              project_id: $project,
+              name: ("ServerLevels " + $version),
+              version_number: $version,
+              version_type: $type,
+              changelog: $changelog,
+              game_versions: ($gameVersions | split(",")),
+              loaders: ($loaders | split(",")),
+              dependencies: [],
+              featured: ($type == "release"),
+              status: "listed",
+              file_parts: ["plugin", "sources", "javadoc"],
+              primary_file: "plugin",
+              file_types: {sources: "sources-jar", javadoc: "javadoc-jar"}
+            }' > modrinth-version.json
+
+          curl -sS --fail-with-body -A "$USER_AGENT" -H "Authorization: $MODRINTH_TOKEN" \
+            -F "data=<modrinth-version.json;type=application/json" \
+            -F "plugin=@target/ServerLevels-$VERSION.jar;type=application/java-archive" \
+            -F "sources=@target/ServerLevels-$VERSION-sources.jar;type=application/java-archive" \
+            -F "javadoc=@target/ServerLevels-$VERSION-javadoc.jar;type=application/java-archive" \
+            "$API/version" > modrinth-response.json
+          echo "Published https://modrinth.com/plugin/$MODRINTH_PROJECT/version/$(jq -r .id modrinth-response.json)"
+
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "::warning::The GitHub release for $GITHUB_REF_NAME already exists, skipping it"
+            exit 0
+          fi
+          # Snapshots, release candidates, alphas and betas are marked as pre-releases
+          PRERELEASE=""
+          if echo "$VERSION" | grep -qiE 'snapshot|rc|alpha|beta'; then
+            PRERELEASE="--prerelease"
+          fi
+          gh release create "$GITHUB_REF_NAME" \
+            "target/ServerLevels-$VERSION.jar" \
+            "target/ServerLevels-$VERSION-sources.jar" \
+            "target/ServerLevels-$VERSION-javadoc.jar" \
+            --title "ServerLevels $VERSION" \
+            --notes-file "$NOTES" \
+            $PRERELEASE

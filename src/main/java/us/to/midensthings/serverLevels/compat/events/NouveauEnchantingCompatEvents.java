@@ -14,6 +14,7 @@ import us.to.midensthings.nouveauEnchanting.customevents.PlayerEnchantEvent;
 import us.to.midensthings.serverLevels.ServerLevels;
 import us.to.midensthings.serverLevels.data.SystemConfigs;
 import us.to.midensthings.serverLevels.data.ExpRateLimiter;
+import us.to.midensthings.serverLevels.api.ExpSource;
 import us.to.midensthings.serverLevels.systems.LeveledPlayer;
 
 import java.io.File;
@@ -90,24 +91,10 @@ public class NouveauEnchantingCompatEvents implements Listener {
     @EventHandler
     public void onEnchant(PlayerEnchantEvent event) {
         Map<String, SystemEnchantExp> exp = systemExp;
-        ExpRateLimiter.Gain gain = plugin.getExpRateLimiter().recordGain(event.getPlayer(), ExpRateLimiter.Source.ENCHANTING, event.getEnchantment().getKey().asString());
-
-        plugin.getLevelSystemRegistry().getAllSystems().forEach(system -> {
+        // Systems the player isn't in are skipped
+        plugin.getApi().giveExp(event.getPlayer(), ExpSource.ENCHANTING, event.getEnchantment().getKey().asString(), system -> {
             SystemEnchantExp settings = exp.get(system.getSystemName());
-            if (settings == null) {
-                return;
-            }
-
-            double expToAdd = settings.getExp(event.getEnchantment(), event.getEnchantmentLevel());
-            if (expToAdd != 0) {
-
-                LeveledPlayer lp = LeveledPlayer.fromPlayer(event.getPlayer(), system.getSystemName());
-                if (lp == null) {
-                    // Player isn't in this system
-                    return;
-                }
-                lp.gainExp(expToAdd * gain.multiplierFor(system));
-            }
+            return settings == null ? 0 : settings.getExp(event.getEnchantment(), event.getEnchantmentLevel());
         });
 
     }

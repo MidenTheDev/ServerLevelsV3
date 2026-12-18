@@ -12,6 +12,8 @@ import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Player;
 import org.jetbrains.annotations.ApiStatus;
 import us.to.midensthings.serverLevels.ServerLevels;
+import us.to.midensthings.serverLevels.api.ExpCurve;
+import us.to.midensthings.serverLevels.customevents.MilestoneReachedEvent;
 import us.to.midensthings.serverLevels.util.MessageFormatter;
 import us.to.midensthings.serverLevels.compat.LuckPermsCompat;
 import us.to.midensthings.serverLevels.util.Tasks;
@@ -50,8 +52,10 @@ public class LevelSystem {
     private volatile double baseExpRequirement;
     // Multiplier for increasing exp requirements per level
     private volatile double expRequirementMultiplier;
-    // ScalarType for how the multiplier is applied to the exp requirements
-    private volatile ScalarType scalarType;
+    // How much each level costs, a ScalarType or a curve from another plugin
+    private volatile ExpCurve expCurve;
+    // The curve's name from exp-scalar-type, kept when it isn't registered yet so a plugin registering it later can fill it in
+    private volatile String expCurveName;
     // The most exp a single level can cost, 0 for no limit
     private volatile double maxExpRequirement;
 
@@ -119,7 +123,8 @@ public class LevelSystem {
         this.systemName = systemName;
         this.playerCache = new PlayerCache(systemName);
         milestones = new ArrayList<>();
-        scalarType = ScalarType.LINEAR;
+        expCurve = ScalarType.LINEAR;
+        expCurveName = ScalarType.LINEAR.name();
 
         mobKillExp = new EnumMap<>(EntityType.class);
         spawnerMobKillExp = new EnumMap<>(EntityType.class);
@@ -133,6 +138,11 @@ public class LevelSystem {
         rebuildExpRequirementTable();
     }
 
+    /***
+     * Loads the level system from its file in systems/. Internal: plugins make systems with createEmpty and register them with
+     * ServerLevelsAPI.registerLevelSystem
+     */
+    @ApiStatus.Internal
     public LevelSystem(String systemName) {
         this.systemName = systemName;
         this.playerCache = new PlayerCache(systemName);
@@ -201,7 +211,9 @@ public class LevelSystem {
 
         autoAddPlayers = levelSystemConf.getBoolean(systemName+".auto-add-players");
 
-        scalarType = parseScalarType(levelSystemConf.getString(systemName+".exp-requirements.exp-scalar-type"));
+        String curveName = levelSystemConf.getString(systemName+".exp-requirements.exp-scalar-type");
+        expCurve = parseExpCurve(curveName);
+        expCurveName = curveName == null ? ScalarType.LINEAR.name() : curveName.trim().toUpperCase(Locale.ROOT);
         rebuildExpRequirementTable();
 
         expGainMsg = levelSystemConf.getString(systemName+".exp-gain-message", "");
@@ -223,16 +235,16 @@ public class LevelSystem {
     }
 
     // A missing or misspelled scalar type used to stop the whole plugin from loading, so warn and fall back to LINEAR instead
-    private ScalarType parseScalarType(String value) {
+    private ExpCurve parseExpCurve(String value) {
         if (value != null) {
-            try {
-                return ScalarType.valueOf(value.trim().toUpperCase(Locale.ROOT));
-            } catch (IllegalArgumentException e) {
-                // Warned below
+            ExpCurve curve = ExpCurveRegistry.get(value);
+            if (curve != null) {
+                return curve;
             }
         }
-        plugin.getLogger().warning("Level system " + systemName + " has " + (value == null ? "no" : "an invalid") + " exp-scalar-type"
-                + (value == null ? "" : " '" + value + "'") + ", using LINEAR. Options: " + Arrays.toString(ScalarType.values()));
+        plugin.getLogger().warning("Level system " + systemName + " has " + (value == null ? "no" : "an unknown") + " exp-scalar-type"
+                + (value == null ? "" : " '" + value + "'") + ", using LINEAR. Options: " + Arrays.toString(ScalarType.values())
+                + (value == null ? "" : ". If another plugin adds this curve, the system switches to it once the plugin registers it"));
         return ScalarType.LINEAR;
     }
 
@@ -339,7 +351,9 @@ public class LevelSystem {
         file.set("exp-requirements.base-exp-req",baseExpRequirement);
         file.set("exp-requirements.exp-req-multiplier",expRequirementMultiplier);
 
-        file.set("exp-requirements.exp-scalar-type",scalarType.toString());
+        // A curve from another plugin is saved by name, or the name from the file if it was never registered
+        String curveName = ExpCurveRegistry.nameOf(expCurve);
+        file.set("exp-requirements.exp-scalar-type", curveName != null ? curveName : expCurveName);
         file.set("exp-requirements.max-exp-req",maxExpRequirement);
 
         file.set("exp-gain-message",expGainMsg);
@@ -405,19 +419,7 @@ public class LevelSystem {
     // The exp to go from level to level + 1, before max-exp-req. previousCost is the previous level's cost, also before the limit,
     // so EXPONENTIAL keeps its curve if max-exp-req is changed later
     private double nextLevelCost(int level, double previousCost) {
-        if (scalarType == ScalarType.EXPONENTIAL) {
-            return previousCost * expRequirementMultiplier;
-        } else if (scalarType == ScalarType.SQRT) {
-            return sqrtLevelCost(level);
-        }
-        // assume linear
-        return level * (baseExpRequirement * expRequirementMultiplier) + baseExpRequirement;
-    }
-
-    // SQRT: the exp to go from a level to the next is base + base * multiplier * sqrt(level).
-    // Each level costs more than the last, but the increase gets smaller, so it's gentler than LINEAR at high levels
-    private double sqrtLevelCost(int level) {
-        return baseExpRequirement + baseExpRequirement * expRequirementMultiplier * Math.sqrt(level);
+        return expCurve.levelCost(level, previousCost, this);
     }
 
     // Applies max-exp-req to a single level's cost
@@ -438,10 +440,26 @@ public class LevelSystem {
     }
 
     /***
-     * Gives the rewards of every milestone for the level: the milestone for that exact level, then each repeating
-     * (every-N) milestone the level is a multiple of
+     * @deprecated use runMilestone(LeveledPlayer, int), which calls MilestoneReachedEvent with the player's data
      */
+    @Deprecated
     public void runMilestone(int level, Player p) {
+        if (p == null) {
+            return;
+        }
+        LeveledPlayer lp = playerCache.getLeveledPlayer(p.getUniqueId());
+        if (lp != null) {
+            runMilestone(lp, level);
+        }
+    }
+
+    /***
+     * Gives the rewards of every milestone for the level: the milestone for that exact level, then each repeating
+     * (every-N) milestone the level is a multiple of. Calls MilestoneReachedEvent for each one first.
+     * Only online players get rewards. Must be called on the player's thread.
+     */
+    public void runMilestone(LeveledPlayer lp, int level) {
+        Player p = lp.getPlayer();
         if (p == null) {
             return;
         }
@@ -461,7 +479,7 @@ public class LevelSystem {
         ConfigurationSection systemMilestones = plugin.getMilestonesConf().getConfigurationSection(systemName);
         for (String key : keys) {
             ConfigurationSection milestone = findIgnoreCase(systemMilestones, key);
-            if (milestone != null) {
+            if (milestone != null && new MilestoneReachedEvent(lp, p, level, key, milestone).callEvent()) {
                 runMilestoneRewards(milestone, level, p);
             }
         }
@@ -754,13 +772,43 @@ public class LevelSystem {
         rebuildExpRequirementTable();
     }
 
+    /***
+     * @return the system's exp curve if it's one of the built-in ones, or null if it's a curve from another plugin
+     */
     public ScalarType getScalarType() {
-        return scalarType;
+        return expCurve instanceof ScalarType type ? type : null;
     }
 
     public void setScalarType(ScalarType scalarType) {
-        this.scalarType = scalarType;
+        setExpCurve(scalarType);
+    }
+
+    /***
+     * @return how much each level costs, a ScalarType or a curve from another plugin
+     */
+    public ExpCurve getExpCurve() {
+        return expCurve;
+    }
+
+    /***
+     * Changes how much each level costs. Players' levels aren't changed until they next gain or lose exp.
+     * To save the system with saveToConfig, register the curve with ServerLevelsAPI.registerExpCurve first, so it can be saved by name.
+     */
+    public void setExpCurve(ExpCurve expCurve) {
+        this.expCurve = Objects.requireNonNull(expCurve, "expCurve");
+        String name = ExpCurveRegistry.nameOf(expCurve);
+        if (name != null) {
+            expCurveName = name;
+        }
         rebuildExpRequirementTable();
+    }
+
+    /***
+     * @return the name of the curve this system's file asks for, which may not be registered yet
+     */
+    @ApiStatus.Internal
+    public String getExpCurveName() {
+        return expCurveName;
     }
 
     /***

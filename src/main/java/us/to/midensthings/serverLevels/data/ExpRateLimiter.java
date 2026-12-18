@@ -4,7 +4,9 @@ import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
+import org.jetbrains.annotations.ApiStatus;
 import us.to.midensthings.serverLevels.ServerLevels;
+import us.to.midensthings.serverLevels.api.ExpSource;
 import us.to.midensthings.serverLevels.systems.LevelSystem;
 import us.to.midensthings.serverLevels.util.DurationParser;
 
@@ -19,64 +21,22 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>
  * The rate-limiter section in config.yml is the default for every level system. A level system can override any of it
  * with its own rate-limiter section.
+ * <p>
+ * Other plugins should go through ServerLevelsAPI.giveExp, which uses this.
  */
+@ApiStatus.Internal
 public class ExpRateLimiter {
     private final ServerLevels plugin = ServerLevels.getPlugin(ServerLevels.class);
 
-    /***
-     * The kinds of exp sources, each can be limited or not in the config
-     */
-    public enum Source {
-        CHAT("chat", true),
-        MOB_KILL("mob-kill", true),
-        PLAYER_KILL("player-kill", true),
-        // Mining the same block over and over is normal play
-        BLOCK_BREAK("block-break", false),
-        BLOCK_PLACE("block-place", true),
-        // Harvesting the same crop over and over is normal farming
-        HARVEST_CROP("harvest-crop", false),
-        ENCHANTING("enchanting", false),
-        FISHING("fishing", true),
-        SMELTING("smelting", false),
-        BREEDING("breeding", true),
-        TAMING("taming", true),
-        TRADING("trading", true),
-        SHEARING("shearing", true),
-        // Each advancement only completes once
-        ADVANCEMENT("advancement", false),
-        // Every exp orb counts as a repeat, so limiting it would cut off normal play almost straight away
-        VANILLA_EXP("vanilla-exp", false),
-        BENDING_ABILITY("bending-ability", true),
-        BENDING_DAMAGE("bending-damage", true),
-        BENDING_KILL("bending-kill", true);
-
-        private final String configKey;
-        private final boolean limitedByDefault;
-
-        Source(String configKey, boolean limitedByDefault) {
-            this.configKey = configKey;
-            this.limitedByDefault = limitedByDefault;
-        }
-
-        public String getConfigKey() {
-            return configKey;
-        }
-
-        /***
-         * @return whether the source is limited when the rate-limiter section doesn't say
-         */
-        public boolean isLimitedByDefault() {
-            return limitedByDefault;
-        }
-    }
-
+    // sources holds what the config says for each source id. Sources it doesn't mention use their own default, so sources
+    // registered by other plugins after the config was read still work
     private record Settings(boolean enabled, long windowMillis, int freeRepeats, double reductionPerRepeat,
-                            double minimumMultiplier, Set<Source> limitedSources) {
+                            double minimumMultiplier, Map<String, Boolean> sources) {
 
-        static final Settings DISABLED = new Settings(false, 0, 0, 0, 1, Set.of());
+        static final Settings DISABLED = new Settings(false, 0, 0, 0, 1, Map.of());
 
-        boolean limits(Source source) {
-            return enabled && limitedSources.contains(source);
+        boolean limits(ExpSource source) {
+            return enabled && sources.getOrDefault(source.getId(), source.isLimitedByDefault());
         }
 
         // How many repeats it takes to reach the minimum multiplier, older repeats don't change anything
@@ -96,13 +56,13 @@ public class ExpRateLimiter {
      * One recorded exp gain. Each level system gets its own multiplier from it, using its own rate limiter settings
      */
     public final class Gain {
-        private final Source source;
+        private final ExpSource source;
         private final String key;
         private final long time;
         // Times of earlier gains with the same key, oldest first
         private final long[] earlierTimes;
 
-        private Gain(Source source, String key, long time, long[] earlierTimes) {
+        private Gain(ExpSource source, String key, long time, long[] earlierTimes) {
             this.source = source;
             this.key = key;
             this.time = time;
@@ -195,16 +155,12 @@ public class ExpRateLimiter {
             }
         }
 
-        // Sources not listed keep the fallback's setting. With no fallback, each source uses its own default,
-        // same as the default config.yml
-        boolean fallbackHasSources = fallback.enabled();
-        EnumSet<Source> limited = EnumSet.noneOf(Source.class);
-        for (Source source : Source.values()) {
-            boolean defaultValue = fallbackHasSources
-                    ? fallback.limitedSources().contains(source)
-                    : source.isLimitedByDefault();
-            if (section.getBoolean("sources." + source.getConfigKey(), defaultValue)) {
-                limited.add(source);
+        // Sources not listed keep the fallback's setting. Sources neither lists use their own default, same as the default config.yml
+        Map<String, Boolean> limited = new HashMap<>(fallback.sources());
+        ConfigurationSection sources = section.getConfigurationSection("sources");
+        if (sources != null) {
+            for (String id : sources.getKeys(false)) {
+                limited.put(id.toLowerCase(Locale.ROOT), sources.getBoolean(id));
             }
         }
 
@@ -224,9 +180,16 @@ public class ExpRateLimiter {
      * counts as one repeat, then use the result's multiplierFor for each system's exp.
      * @param key what was done, e.g. the mob type or ability name. Repeats are counted per key
      */
-    public Gain recordGain(Player p, Source source, String key) {
+    public Gain recordGain(Player p, ExpSource source, String key) {
+        return recordGain(p.getUniqueId(), source, key);
+    }
+
+    /***
+     * Records an exp gain from the source, see recordGain(Player, ExpSource, String)
+     */
+    public Gain recordGain(UUID uuid, ExpSource source, String key) {
         long now = System.currentTimeMillis();
-        String fullKey = source.getConfigKey() + ":" + key;
+        String fullKey = source.getId() + ":" + key;
         long longestWindow = longestWindowMillis;
         if (longestWindow == 0) {
             // No system limits anything, nothing to record
@@ -234,7 +197,7 @@ public class ExpRateLimiter {
         }
         int maxRepeats = mostRepeatsNeeded;
 
-        Map<String, ArrayDeque<Long>> playerGains = recentGains.computeIfAbsent(p.getUniqueId(), uuid -> new HashMap<>());
+        Map<String, ArrayDeque<Long>> playerGains = recentGains.computeIfAbsent(uuid, id -> new HashMap<>());
         long[] earlier;
         synchronized (playerGains) {
             ArrayDeque<Long> times = playerGains.computeIfAbsent(fullKey, k -> new ArrayDeque<>());

@@ -1,28 +1,25 @@
 package us.to.midensthings.serverLevels.customevents;
 
-import org.bukkit.event.Event;
 import org.bukkit.event.HandlerList;
+import org.jetbrains.annotations.NotNull;
 import us.to.midensthings.serverLevels.systems.LeveledPlayer;
 
-public class LevelUpEvent extends Event {
+/***
+ * Called after a player levels up in a level system. See {@link LevelSystemPlayerEvent} for which thread it's called on.
+ */
+public class LevelUpEvent extends LeveledPlayerEvent {
 
     private static final HandlerList HANDLER_LIST = new HandlerList();
 
-    private LeveledPlayer leveledPlayer;
-    private int newLevel;
+    private final int newLevel;
 
-    public LevelUpEvent(LeveledPlayer leveledPlayer) {
+    public LevelUpEvent(@NotNull LeveledPlayer leveledPlayer) {
         this(leveledPlayer, leveledPlayer.getLevel());
     }
 
-    public LevelUpEvent(LeveledPlayer leveledPlayer, int newLevel) {
-        this.leveledPlayer = leveledPlayer;
+    public LevelUpEvent(@NotNull LeveledPlayer leveledPlayer, int newLevel) {
+        super(leveledPlayer);
         this.newLevel = newLevel;
-    }
-
-
-    public LeveledPlayer getLeveledPlayer() {
-        return leveledPlayer;
     }
 
     /***
@@ -38,7 +35,7 @@ public class LevelUpEvent extends Event {
     }
 
     @Override
-    public HandlerList getHandlers() {
+    public @NotNull HandlerList getHandlers() {
         return HANDLER_LIST;
     }
 }
